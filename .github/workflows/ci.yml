@@ -1,0 +1,60 @@
+name: CI
+
+on:
+  push:
+    branches: [ main, master ]
+  pull_request:
+    branches: [ main, master ]
+
+permissions:
+  contents: read
+
+jobs:
+  build-and-test:
+    runs-on: windows-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Configure CMake (zero CUDA Toolkit)
+        run: cmake -S . -B build -G "Visual Studio 17 2022" -A x64
+
+      - name: Build Release & Debug
+        run: |
+          cmake --build build --config Release --parallel
+          cmake --build build --config Debug --parallel
+
+      - name: Run CTest (Release)
+        run: ctest --test-dir build -C Release --output-on-failure
+
+      - name: Smoke test JSON output (DXGI-only fallback on runner)
+        shell: pwsh
+        run: |
+          $json = & .\build\Release\wddm-cuda-probe.exe --json --redact-procs --include-software
+          if ($LASTEXITCODE -notin @(0, 2, 3)) {
+            throw "Unexpected exit code: $LASTEXITCODE"
+          }
+          $parsed = $json | ConvertFrom-Json
+          if ($parsed.schema_version -ne "1.0") {
+            throw "Unexpected schema_version: $($parsed.schema_version)"
+          }
+
+      - name: Microsoft Defender CLI scan
+        shell: pwsh
+        run: |
+          $mp = Join-Path $env:ProgramFiles "Windows Defender\MpCmdRun.exe"
+          if (-not (Test-Path $mp)) {
+            throw "MpCmdRun.exe not found at $mp"
+          }
+          $target = (Resolve-Path ".\build\Release\wddm-cuda-probe.exe").Path
+          & $mp -Scan -ScanType 3 -File $target
+          if ($LASTEXITCODE -ne 0) {
+            throw "Defender scan failed with exit code $LASTEXITCODE"
+          }
+
+      - name: Upload Release executable artifact
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: wddm-cuda-probe-windows-x64
+          path: build/Release/wddm-cuda-probe.exe
+          if-no-files-found: error

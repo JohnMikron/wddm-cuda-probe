@@ -1,0 +1,117 @@
+#include "wddm_probe/probes.hpp"
+
+#include <algorithm>
+#include <cstddef>
+
+namespace wddm_probe {
+
+void compute_budget_metrics(VramBudgetReport& b) {
+    constexpr std::uint64_t kMiB = 1024ULL * 1024ULL;
+    b.dwm_safety_margin_bytes = 256ULL * kMiB;
+
+    // Determine best available system-wide total/used VRAM figure.
+    std::uint64_t total_ref = b.dedicated_bytes;
+    if (b.cuda_mem_info_ok && b.cuda_total_bytes > 0) {
+        total_ref = b.cuda_total_bytes;
+    } else if (b.nvml_mem_info_ok && b.nvml_total_bytes > 0) {
+        total_ref = b.nvml_total_bytes;
+    }
+
+    if (b.cuda_mem_info_ok && b.cuda_total_bytes >= b.cuda_free_bytes) {
+        b.system_used_bytes = b.cuda_total_bytes - b.cuda_free_bytes;
+    } else if (b.nvml_mem_info_ok) {
+        b.system_used_bytes = b.nvml_used_bytes;
+    } else if (b.dxgi_memory_info_ok) {
+        b.system_used_bytes = b.dxgi_local_usage_bytes;
+    }
+
+    if (b.dxgi_memory_info_ok && b.system_used_bytes > b.dxgi_local_usage_bytes) {
+        b.system_external_used_bytes = b.system_used_bytes - b.dxgi_local_usage_bytes;
+    } else {
+        b.system_external_used_bytes = 0;
+    }
+
+    if (b.dxgi_memory_info_ok && total_ref > b.dxgi_local_budget_bytes) {
+        b.wddm_os_reserved_bytes = total_ref - b.dxgi_local_budget_bytes;
+    } else {
+        b.wddm_os_reserved_bytes = 0;
+    }
+
+    // WDDM's DXGI local.Budget represents the per-process target ceiling assigned by dxgmms2.sys.
+    // Remaining process headroom before WDDM starts paging allocations into NON_LOCAL system RAM:
+    const std::uint64_t dxgi_remaining =
+        (b.dxgi_memory_info_ok && b.dxgi_local_budget_bytes > b.dxgi_local_usage_bytes)
+            ? (b.dxgi_local_budget_bytes - b.dxgi_local_usage_bytes)
+            : 0;
+
+    std::uint64_t ceiling = 0;
+    if (b.cuda_mem_info_ok && b.dxgi_memory_info_ok) {
+        ceiling = std::min(b.cuda_free_bytes, dxgi_remaining);
+    } else if (b.dxgi_memory_info_ok) {
+        ceiling = dxgi_remaining;
+    } else if (b.cuda_mem_info_ok) {
+        ceiling = b.cuda_free_bytes;
+    }
+
+    b.safe_alloc_bytes = (ceiling > b.dwm_safety_margin_bytes)
+                             ? (ceiling - b.dwm_safety_margin_bytes)
+                             : 0;
+
+    if (b.cuda_mem_info_ok && b.cuda_free_bytes > b.safe_alloc_bytes) {
+        b.over_report_gap_bytes = b.cuda_free_bytes - b.safe_alloc_bytes;
+    } else {
+        b.over_report_gap_bytes = 0;
+    }
+
+    // Note: Creating a CUDA context on WDDM routinely maps ~64-128 MiB of NON_LOCAL
+    // system RAM for driver pushbuffers/command queues even when VRAM is mostly empty.
+    // Flag active spillover only if NON_LOCAL was already significant before context init
+    // OR grew beyond normal driver overhead (> 160 MiB above pre-context baseline).
+    const std::uint64_t ctx_delta =
+        b.dxgi_non_local_usage_bytes > b.dxgi_non_local_pre_ctx_bytes
+            ? (b.dxgi_non_local_usage_bytes - b.dxgi_non_local_pre_ctx_bytes)
+            : 0ULL;
+    const bool pre_ctx_spilled = (b.dxgi_non_local_pre_ctx_bytes >= 16ULL * kMiB);
+    const bool excess_non_local = (ctx_delta >= 160ULL * kMiB);
+    b.active_spillover = b.dxgi_memory_info_ok && (pre_ctx_spilled || excess_non_local);
+}
+
+VramBudgetReport probe_vram_budget(const DxgiAdapterInfo& dxgi,
+                                   const CudaApi* cuda,
+                                   bool has_cuda_ctx,
+                                   const NvmlApi* nvml,
+                                   nvmlDevice_t nvml_dev,
+                                   bool redact_procs) {
+    VramBudgetReport report;
+    report.dedicated_bytes = dxgi.dedicated_video_memory;
+    report.shared_system_bytes = dxgi.shared_system_memory;
+
+    const DxgiMemorySnapshot snap = query_dxgi_memory(dxgi.adapter3.Get());
+    report.dxgi_memory_info_ok = snap.ok;
+    report.dxgi_local_budget_bytes = snap.local_budget;
+    report.dxgi_local_usage_bytes = snap.local_current_usage;
+    report.dxgi_local_avail_res_bytes = snap.local_available_reservation;
+    report.dxgi_local_curr_res_bytes = snap.local_current_reservation;
+    report.dxgi_non_local_budget_bytes = snap.non_local_budget;
+    report.dxgi_non_local_usage_bytes = snap.non_local_current_usage;
+
+    if (cuda && cuda->loaded() && has_cuda_ctx && cuda->cuMemGetInfo_v2) {
+        std::size_t free_b = 0;
+        std::size_t total_b = 0;
+        if (cuda->cuMemGetInfo_v2(&free_b, &total_b) == CUDA_SUCCESS) {
+            report.cuda_mem_info_ok = true;
+            report.cuda_free_bytes = static_cast<std::uint64_t>(free_b);
+            report.cuda_total_bytes = static_cast<std::uint64_t>(total_b);
+        }
+    }
+
+    if (nvml && nvml->loaded() && nvml_dev) {
+        (void)nvml->query_memory(nvml_dev, report);
+        report.processes = nvml->query_processes(nvml_dev, redact_procs);
+    }
+
+    compute_budget_metrics(report);
+    return report;
+}
+
+} // namespace wddm_probe

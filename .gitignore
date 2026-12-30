@@ -1,0 +1,15 @@
+/build/
+/build-*/
+/out/
+/.vs/
+/.vscode/
+*.pdb
+*.ilk
+*.obj
+*.lib
+*.exp
+*.exe
+*.zip
+*.sha256
+SHA256SUMS.txt
+CMakeUserPresets.json
