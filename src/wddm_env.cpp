@@ -132,6 +132,15 @@ WddmEnvironment probe_wddm_environment() {
         env.tdr_ddi_delay_is_default = false;
     }
 
+    MEMORYSTATUSEX ms{};
+    ms.dwLength = sizeof(ms);
+    if (GlobalMemoryStatusEx(&ms)) {
+        env.host_ram_total_bytes = static_cast<std::uint64_t>(ms.ullTotalPhys);
+        env.host_ram_avail_bytes = static_cast<std::uint64_t>(ms.ullAvailPhys);
+        env.host_commit_total_bytes = static_cast<std::uint64_t>(ms.ullTotalPageFile);
+        env.host_commit_avail_bytes = static_cast<std::uint64_t>(ms.ullAvailPageFile);
+    }
+
     return env;
 }
 

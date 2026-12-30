@@ -87,6 +87,16 @@ std::string render_cli_report(const ProbeSessionReport& r, bool use_color) {
         os << ", TdrLevel=" << *r.env.tdr_level;
     }
     os << "\n";
+    if (r.env.host_ram_total_bytes > 0) {
+        char ram_buf[160]{};
+        constexpr double kGiB = 1024.0 * 1024.0 * 1024.0;
+        std::snprintf(ram_buf, sizeof(ram_buf),
+                      "  Host RAM        : %.1f / %.1f GiB free  (Commit free: %.1f GiB)",
+                      static_cast<double>(r.env.host_ram_avail_bytes) / kGiB,
+                      static_cast<double>(r.env.host_ram_total_bytes) / kGiB,
+                      static_cast<double>(r.env.host_commit_avail_bytes) / kGiB);
+        os << ram_buf << "\n";
+    }
     os << "  Driver Mode     : ";
     if (r.dxgi_only_mode) {
         os << c.yellow() << "DXGI-Only Mode (nvcuda.dll not loaded)" << c.reset() << "\n";
@@ -151,7 +161,36 @@ std::string render_cli_report(const ProbeSessionReport& r, bool use_color) {
             }
             if (a.bar1.available) {
                 if (a.pcie.available) os << " | ";
-                os << "BAR1=" << fmt_mib_d(a.bar1.total_bytes);
+                os << "BAR1=" << fmt_mib_d(a.bar1.total_bytes)
+                   << " (ReBAR=" << (a.bar1.rebar_enabled ? "ON" : "OFF") << ")";
+            }
+            os << "\n";
+        }
+
+        if (a.telemetry.available) {
+            os << "  Live Telemetry  : ";
+            bool first = true;
+            auto sep = [&]() {
+                if (!first) os << " | ";
+                first = false;
+            };
+            if (a.telemetry.pstate.has_value()) {
+                sep();
+                os << "P" << *a.telemetry.pstate;
+            }
+            if (a.telemetry.temperature_c.has_value()) {
+                sep();
+                os << *a.telemetry.temperature_c << " C";
+            }
+            if (a.telemetry.power_watts.has_value()) {
+                sep();
+                char pbuf[32]{};
+                std::snprintf(pbuf, sizeof(pbuf), "%.1f W", *a.telemetry.power_watts);
+                os << pbuf;
+            }
+            if (a.telemetry.gpu_util_pct.has_value()) {
+                sep();
+                os << "GPU=" << *a.telemetry.gpu_util_pct << "%";
             }
             os << "\n";
         }
@@ -200,17 +239,24 @@ std::string render_cli_report(const ProbeSessionReport& r, bool use_color) {
         }
 
         if (!b.processes.empty()) {
-            os << "  Active GPU Procs   : " << b.processes.size() << " total (showing up to 8, basenames only)\n";
+            os << "  Active GPU Procs   : " << b.processes.size() << " total (showing top 8, "
+               << (b.pdh_available ? "PDH Dedicated + Shared, basenames only" : "basenames only") << ")\n";
             const std::size_t limit = std::min<std::size_t>(b.processes.size(), 8);
             for (std::size_t i = 0; i < limit; ++i) {
                 const auto& p = b.processes[i];
                 char line[256]{};
-                if (p.used_bytes.has_value()) {
-                    std::snprintf(line, sizeof(line), "    - %-28s pid=%-6u %-16s %.0f MiB",
+                if (p.used_bytes.has_value() && p.shared_bytes.has_value()) {
+                    std::snprintf(line, sizeof(line),
+                                  "    - %-26s pid=%-6u %-16s %6.1f MiB ded | %5.1f MiB shr",
+                                  p.name.c_str(), p.pid, p.kind.c_str(),
+                                  static_cast<double>(*p.used_bytes) / kMiB,
+                                  static_cast<double>(*p.shared_bytes) / kMiB);
+                } else if (p.used_bytes.has_value()) {
+                    std::snprintf(line, sizeof(line), "    - %-26s pid=%-6u %-16s %6.1f MiB",
                                   p.name.c_str(), p.pid, p.kind.c_str(),
                                   static_cast<double>(*p.used_bytes) / kMiB);
                 } else {
-                    std::snprintf(line, sizeof(line), "    - %-28s pid=%-6u %-16s N/A (WDDM)",
+                    std::snprintf(line, sizeof(line), "    - %-26s pid=%-6u %-16s N/A (WDDM)",
                                   p.name.c_str(), p.pid, p.kind.c_str());
                 }
                 os << line << "\n";

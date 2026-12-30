@@ -158,6 +158,10 @@ bool NvmlApi::load() {
     (void)load_sym(h, "nvmlDeviceGetCurrPcieLinkWidth", nvmlDeviceGetCurrPcieLinkWidth_);
     (void)load_sym(h, "nvmlDeviceGetMaxPcieLinkWidth", nvmlDeviceGetMaxPcieLinkWidth_);
     (void)load_sym(h, "nvmlDeviceGetBAR1MemoryInfo", nvmlDeviceGetBAR1MemoryInfo_);
+    (void)load_sym(h, "nvmlDeviceGetTemperature", nvmlDeviceGetTemperature_);
+    (void)load_sym(h, "nvmlDeviceGetPowerUsage", nvmlDeviceGetPowerUsage_);
+    (void)load_sym(h, "nvmlDeviceGetPerformanceState", nvmlDeviceGetPerformanceState_);
+    (void)load_sym(h, "nvmlDeviceGetUtilizationRates", nvmlDeviceGetUtilizationRates_);
     (void)load_sym(h, "nvmlDeviceGetGraphicsRunningProcesses_v3", nvmlDeviceGetGraphicsRunningProcesses_v3_);
     (void)load_sym(h, "nvmlDeviceGetGraphicsRunningProcesses_v2", nvmlDeviceGetGraphicsRunningProcesses_v2_);
     (void)load_sym(h, "nvmlDeviceGetComputeRunningProcesses_v3", nvmlDeviceGetComputeRunningProcesses_v3_);
@@ -292,7 +296,7 @@ PcieLinkInfo NvmlApi::query_pcie_link(nvmlDevice_t dev, const std::string& bus_i
     return info;
 }
 
-Bar1Info NvmlApi::query_bar1(nvmlDevice_t dev) const {
+Bar1Info NvmlApi::query_bar1(nvmlDevice_t dev, std::uint64_t dedicated_bytes) const {
     Bar1Info info;
     if (!initialized_ || !dev || !nvmlDeviceGetBAR1MemoryInfo_) {
         return info;
@@ -303,8 +307,37 @@ Bar1Info NvmlApi::query_bar1(nvmlDevice_t dev) const {
         info.total_bytes = bar1.bar1Total;
         info.free_bytes = bar1.bar1Free;
         info.used_bytes = bar1.bar1Used;
+        // Resizable BAR exposes most/all of dedicated VRAM in BAR1 instead of legacy 256 MiB.
+        info.rebar_enabled = (dedicated_bytes > 0) && (info.total_bytes * 2ULL >= dedicated_bytes);
     }
     return info;
+}
+
+GpuLiveTelemetry NvmlApi::query_telemetry(nvmlDevice_t dev) const {
+    GpuLiveTelemetry t;
+    if (!initialized_ || !dev) {
+        return t;
+    }
+    unsigned int val = 0;
+    if (nvmlDeviceGetTemperature_ && nvmlDeviceGetTemperature_(dev, 0u, &val) == NVML_SUCCESS) {
+        t.temperature_c = val;
+        t.available = true;
+    }
+    if (nvmlDeviceGetPowerUsage_ && nvmlDeviceGetPowerUsage_(dev, &val) == NVML_SUCCESS) {
+        t.power_watts = static_cast<double>(val) / 1000.0;
+        t.available = true;
+    }
+    if (nvmlDeviceGetPerformanceState_ && nvmlDeviceGetPerformanceState_(dev, &val) == NVML_SUCCESS && val <= 15u) {
+        t.pstate = val;
+        t.available = true;
+    }
+    nvmlUtilization_t util{};
+    if (nvmlDeviceGetUtilizationRates_ && nvmlDeviceGetUtilizationRates_(dev, &util) == NVML_SUCCESS) {
+        t.gpu_util_pct = util.gpu;
+        t.mem_util_pct = util.memory;
+        t.available = true;
+    }
+    return t;
 }
 
 std::vector<ProcessVramEntry> NvmlApi::query_processes(nvmlDevice_t dev, bool redact_procs) const {

@@ -51,4 +51,11 @@ PrescriptionReport build_prescription(const WddmEnvironment& env, const AdapterR
 std::string render_cli_report(const ProbeSessionReport& report, bool use_color);
 std::string render_json_report(const ProbeSessionReport& report);
 
+// Live lightweight WDDM spillover monitor (--watch).
+int run_watch_mode(const CliOptions& opts,
+                   const std::vector<DxgiAdapterInfo>& dxgi_adapters,
+                   const CudaApi& cuda,
+                   const NvmlApi& nvml,
+                   bool use_color);
+
 } // namespace wddm_probe

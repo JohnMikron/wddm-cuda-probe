@@ -275,6 +275,30 @@ int main() {
         check(r.stdout_text.find("\"adapters\"") != std::string::npos, "adapters key present");
     }
 
+    {
+        const auto r = run_exe("--watch 150 --count 2 --json --redact-procs --include-software");
+        check(r.launched, "--watch --json launched");
+        check(r.exit_code == 0 || r.exit_code == 2 || r.exit_code == 3, "--watch --json exit code in {0,2,3}");
+        if (r.exit_code == 0 || r.exit_code == 3) {
+            std::size_t line_count = 0;
+            std::size_t start = 0;
+            while (start < r.stdout_text.size()) {
+                std::size_t end = r.stdout_text.find('\n', start);
+                if (end == std::string::npos) end = r.stdout_text.size();
+                std::string line = r.stdout_text.substr(start, end - start);
+                if (!line.empty() && line.back() == '\r') line.pop_back();
+                if (!line.empty()) {
+                    JsonValidator v(line);
+                    check(v.validate(), "--watch NDJSON line is strict RFC 8259 JSON");
+                    check(line.find("\"mode\":\"watch\"") != std::string::npos, "--watch NDJSON has mode=watch");
+                    ++line_count;
+                }
+                start = end + 1;
+            }
+            check(line_count == 2, "--watch --count 2 emitted exactly 2 NDJSON lines");
+        }
+    }
+
     if (g_failures > 0) {
         std::cerr << g_failures << " test check(s) failed.\n";
         return 1;

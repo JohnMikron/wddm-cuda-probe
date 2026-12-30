@@ -1,6 +1,7 @@
 #include "wddm_probe/dxgi_probe.hpp"
 #include "wddm_probe/json_writer.hpp"
 #include "wddm_probe/nvml_dyn.hpp"
+#include "wddm_probe/pdh_gpu_procs.hpp"
 #include "wddm_probe/probes.hpp"
 
 #include <cmath>
@@ -137,6 +138,26 @@ void test_json_writer_escaping() {
     check(out.find("\"empty\": null") != std::string::npos, "JSON null formatting works");
 }
 
+void test_pdh_instance_parser() {
+    std::uint32_t pid = 0;
+    LUID luid{};
+    check(wddm_probe::parse_pdh_gpu_instance(
+              L"pid_12004_luid_0x00000000_0x0000e0e0_phys_0", pid, luid),
+          "valid PDH GPU instance parses");
+    check(pid == 12004u, "parsed PDH PID == 12004");
+    check(luid.HighPart == 0 && luid.LowPart == 0x0000e0e0u, "parsed PDH LUID matches");
+
+    check(wddm_probe::parse_pdh_gpu_instance(
+              L"pid_4_luid_0x00000001_0x12345678_phys_1", pid, luid),
+          "high-part LUID PDH instance parses");
+    check(pid == 4u && luid.HighPart == 1 && luid.LowPart == 0x12345678u, "high-part LUID values match");
+
+    check(!wddm_probe::parse_pdh_gpu_instance(L"not_a_gpu_instance", pid, luid),
+          "malformed PDH instance rejected");
+    check(!wddm_probe::parse_pdh_gpu_instance(L"pid_0_luid_0x0_0x1_phys_0", pid, luid),
+          "PID 0 PDH instance rejected");
+}
+
 } // namespace
 
 int main() {
@@ -145,6 +166,7 @@ int main() {
     test_budget_and_prescription();
     test_basename_and_redaction();
     test_json_writer_escaping();
+    test_pdh_instance_parser();
 
     if (g_failures > 0) {
         std::cerr << g_failures << " assertion(s) failed.\n";

@@ -126,12 +126,23 @@ PrescriptionReport build_prescription(const WddmEnvironment& env, const AdapterR
     }
 
     if (rx.safe_max_vram_mib > 0) {
-        char util_buf[192]{};
+        char util_buf[224]{};
         std::snprintf(util_buf, sizeof(util_buf),
-                      "Target VRAM cap <= %llu MiB (ratio %.2f) for llama.cpp/ik_llama.cpp (-ngl fit), ninfer-all, PolyStrata, or Ollama/LM Studio.",
+                      "Target VRAM cap <= %llu MiB (ratio %.2f) for llama.cpp/ik_llama.cpp (--fit / -ngl), vLLM (--gpu-memory-utilization %.2f), ninfer-all, PolyStrata, or Ollama/LM Studio.",
                       static_cast<unsigned long long>(rx.safe_max_vram_mib),
+                      rx.safe_utilization_ratio,
                       rx.safe_utilization_ratio);
         rx.recommendations.push_back(util_buf);
+    }
+
+    const std::uint64_t reclaim_mib = b.reclaimable_top3_bytes / kMiB;
+    if (reclaim_mib >= 256ULL) {
+        char rec_buf[192]{};
+        std::snprintf(rec_buf, sizeof(rec_buf),
+                      "Closing the top 3 non-system GPU apps would reclaim ~%llu MiB (%.2f GiB) of dedicated VRAM.",
+                      static_cast<unsigned long long>(reclaim_mib),
+                      static_cast<double>(reclaim_mib) / 1024.0);
+        rx.recommendations.push_back(rec_buf);
     }
 
     if (rx.nvidia_smi_illusion_mib >= 512ULL) {

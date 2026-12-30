@@ -15,6 +15,9 @@ struct CliOptions {
     bool include_software = false;
     bool no_color = false;
     bool check_mode = false;
+    bool watch_mode = false;
+    std::uint32_t watch_interval_ms = 1000u;
+    std::optional<std::uint32_t> watch_count;
     bool show_help = false;
     bool show_version = false;
     std::optional<int> device_index;
@@ -48,13 +51,20 @@ struct WddmEnvironment {
     bool nvml_dll_loaded = false;
     int cuda_driver_version = 0;          // e.g. 13000
     std::string driver_version_string;    // e.g. "610.88"
+
+    std::uint64_t host_ram_total_bytes = 0;
+    std::uint64_t host_ram_avail_bytes = 0;
+    std::uint64_t host_commit_total_bytes = 0;
+    std::uint64_t host_commit_avail_bytes = 0;
 };
 
 struct ProcessVramEntry {
     std::uint32_t pid = 0;
     std::string name;             // Executable basename only, or "proc_N" when redacted
-    std::string kind;             // "graphics", "compute", "graphics+compute"
+    std::string kind;             // "graphics", "compute", "graphics+compute", "wddm"
     std::optional<std::uint64_t> used_bytes;
+    std::optional<std::uint64_t> shared_bytes;
+    bool is_system = false;
     bool access_denied = false;
 };
 
@@ -73,6 +83,16 @@ struct Bar1Info {
     std::uint64_t total_bytes = 0;
     std::uint64_t free_bytes = 0;
     std::uint64_t used_bytes = 0;
+    bool rebar_enabled = false;
+};
+
+struct GpuLiveTelemetry {
+    bool available = false;
+    std::optional<std::uint32_t> temperature_c;
+    std::optional<double> power_watts;
+    std::optional<std::uint32_t> pstate;
+    std::optional<std::uint32_t> gpu_util_pct;
+    std::optional<std::uint32_t> mem_util_pct;
 };
 
 struct VramBudgetReport {
@@ -106,6 +126,11 @@ struct VramBudgetReport {
     std::uint64_t safe_alloc_bytes = 0;
     std::uint64_t over_report_gap_bytes = 0;
     bool active_spillover = false;
+
+    bool pdh_available = false;
+    std::uint64_t pdh_total_dedicated_bytes = 0;
+    std::uint64_t pdh_total_shared_bytes = 0;
+    std::uint64_t reclaimable_top3_bytes = 0;
 
     std::vector<ProcessVramEntry> processes;
 };
@@ -225,6 +250,7 @@ struct AdapterReport {
 
     PcieLinkInfo pcie;
     Bar1Info bar1;
+    GpuLiveTelemetry telemetry;
     VramBudgetReport budget;
     StreamOverlapReport overlap;
     BandwidthReport bandwidth;

@@ -52,11 +52,13 @@ add_library(wddm_probe_core STATIC
     src/cuda_dyn.cpp
     src/nvml_dyn.cpp
     src/dxgi_probe.cpp
+    src/pdh_gpu_procs.cpp
     src/vram_budget.cpp
     src/bandwidth_probe.cpp
     src/stream_overlap.cpp
     src/cliff_probe.cpp
     src/prescription.cpp
+    src/watch_mode.cpp
     src/render_cli.cpp
     src/render_json.cpp
 )
@@ -81,6 +83,7 @@ target_link_libraries(wddm_probe_core
     PUBLIC
         dxgi
         advapi32
+        pdh
 )
 
 add_executable(wddm-cuda-probe

@@ -1,7 +1,9 @@
 #include "wddm_probe/probes.hpp"
+#include "wddm_probe/pdh_gpu_procs.hpp"
 
 #include <algorithm>
 #include <cstddef>
+#include <map>
 
 namespace wddm_probe {
 
@@ -105,9 +107,49 @@ VramBudgetReport probe_vram_budget(const DxgiAdapterInfo& dxgi,
         }
     }
 
+    std::vector<ProcessVramEntry> nvml_procs;
     if (nvml && nvml->loaded() && nvml_dev) {
         (void)nvml->query_memory(nvml_dev, report);
-        report.processes = nvml->query_processes(nvml_dev, redact_procs);
+        nvml_procs = nvml->query_processes(nvml_dev, redact_procs);
+    }
+
+    // Query inbox Windows PDH "\GPU Process Memory(*)\Dedicated Usage" & "Shared Usage"
+    // for exact per-process VRAM attribution under WDDM (works even when NVML reports N/A
+    // and works in DXGI-Only Mode on AMD/Intel GPUs!).
+    const PdhGpuProcessSnapshot pdh = query_pdh_gpu_processes(dxgi.luid, redact_procs);
+    if (pdh.available && !pdh.processes.empty()) {
+        report.pdh_available = true;
+        report.pdh_total_dedicated_bytes = pdh.total_dedicated_bytes;
+        report.pdh_total_shared_bytes = pdh.total_shared_bytes;
+
+        std::map<std::uint32_t, std::string> nvml_kind_by_pid;
+        for (const auto& np : nvml_procs) {
+            nvml_kind_by_pid[np.pid] = np.kind;
+        }
+
+        report.processes = pdh.processes;
+        for (auto& p : report.processes) {
+            auto it = nvml_kind_by_pid.find(p.pid);
+            if (it != nvml_kind_by_pid.end()) {
+                p.kind = it->second;
+            }
+        }
+
+        // Compute top-3 reclaimable dedicated VRAM from non-system user processes.
+        int counted = 0;
+        for (const auto& p : report.processes) {
+            if (p.is_system || p.access_denied) {
+                continue;
+            }
+            if (p.used_bytes.has_value() && *p.used_bytes > 0) {
+                report.reclaimable_top3_bytes += *p.used_bytes;
+                if (++counted >= 3) {
+                    break;
+                }
+            }
+        }
+    } else {
+        report.processes = std::move(nvml_procs);
     }
 
     compute_budget_metrics(report);

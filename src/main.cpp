@@ -72,9 +72,11 @@ void print_help() {
         << "Usage:\n"
         << "  wddm-cuda-probe.exe [options]\n\n"
         << "Options:\n"
-        << "  --json              Emit deterministic schema v1.0 JSON to stdout\n"
+        << "  --json              Emit deterministic schema v1.0 JSON (or NDJSON with --watch)\n"
         << "  --device <N>        Probe only hardware DXGI/output index N\n"
         << "  --probe-cliff       Run opt-in empirical WDDM shared-VRAM spillover cliff detector\n"
+        << "  --watch [ms]        Live lightweight WDDM spillover monitor (default 1000 ms, 0 GPU kernels)\n"
+        << "  --count <N>         Stop --watch after N samples\n"
         << "  --redact-procs      Anonymize third-party GPU process names (keeps dwm.exe/System)\n"
         << "  --include-software  Include software DXGI adapters (e.g. Basic Render Driver)\n"
         << "  --check             Return exit code 3 if any warning (not just critical) is raised\n"
@@ -103,6 +105,33 @@ bool parse_cli(int argc, char** argv, wddm_probe::CliOptions& opts, std::string&
             opts.no_color = true;
         } else if (arg == "--check") {
             opts.check_mode = true;
+        } else if (arg == "--watch") {
+            opts.watch_mode = true;
+            if (i + 1 < argc && argv[i + 1][0] != '-') {
+                const char* val = argv[i + 1];
+                char* endp = nullptr;
+                const long parsed = std::strtol(val, &endp, 10);
+                if (endp && *endp == '\0' && parsed >= 100 && parsed <= 60000) {
+                    opts.watch_interval_ms = static_cast<std::uint32_t>(parsed);
+                    ++i;
+                } else {
+                    err = "Invalid --watch interval (expected 100..60000 ms): " + std::string(val);
+                    return false;
+                }
+            }
+        } else if (arg == "--count") {
+            if (i + 1 >= argc) {
+                err = "Missing integer value after --count";
+                return false;
+            }
+            const char* val = argv[++i];
+            char* endp = nullptr;
+            const long parsed = std::strtol(val, &endp, 10);
+            if (!endp || *endp != '\0' || parsed < 1 || parsed > 1000000) {
+                err = "Invalid --count value (expected 1..1000000): " + std::string(val);
+                return false;
+            }
+            opts.watch_count = static_cast<std::uint32_t>(parsed);
         } else if (arg == "--help" || arg == "-h") {
             opts.show_help = true;
         } else if (arg == "--version") {
@@ -232,6 +261,10 @@ int main(int argc, char** argv) {
         session.env.driver_version_string = nvml.get_driver_version();
     }
 
+    if (opts.watch_mode) {
+        return wddm_probe::run_watch_mode(opts, dxgi_adapters, cuda, nvml, should_use_color(opts));
+    }
+
     bool device_filter_matched = false;
     bool has_critical_warning = false;
     bool has_any_warning = false;
@@ -278,7 +311,8 @@ int main(int argc, char** argv) {
                 nvml_dev = nvml.find_device_by_pci_bus_id(matched->pci_bus_id);
                 if (nvml_dev) {
                     rep.pcie = nvml.query_pcie_link(nvml_dev, matched->pci_bus_id);
-                    rep.bar1 = nvml.query_bar1(nvml_dev);
+                    rep.bar1 = nvml.query_bar1(nvml_dev, dxgi.dedicated_video_memory);
+                    rep.telemetry = nvml.query_telemetry(nvml_dev);
                 }
             }
 

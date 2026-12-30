@@ -66,6 +66,10 @@ std::string render_json_report(const ProbeSessionReport& r) {
     j.kv_bool("nvml_dll_loaded", r.env.nvml_dll_loaded);
     j.kv_int("cuda_driver_version", r.env.cuda_driver_version);
     j.kv_string("driver_version_string", r.env.driver_version_string);
+    j.kv_uint("host_ram_total_bytes", r.env.host_ram_total_bytes);
+    j.kv_uint("host_ram_avail_bytes", r.env.host_ram_avail_bytes);
+    j.kv_uint("host_commit_total_bytes", r.env.host_commit_total_bytes);
+    j.kv_uint("host_commit_avail_bytes", r.env.host_commit_avail_bytes);
     j.end_object();
 
     j.key("global_notes");
@@ -120,6 +124,22 @@ std::string render_json_report(const ProbeSessionReport& r) {
         j.kv_uint("total_bytes", a.bar1.total_bytes);
         j.kv_uint("free_bytes", a.bar1.free_bytes);
         j.kv_uint("used_bytes", a.bar1.used_bytes);
+        j.kv_bool("rebar_enabled", a.bar1.rebar_enabled);
+        j.end_object();
+
+        j.key("telemetry");
+        j.begin_object();
+        j.kv_bool("available", a.telemetry.available);
+        if (a.telemetry.temperature_c.has_value()) j.kv_uint("temperature_c", *a.telemetry.temperature_c);
+        else j.kv_null("temperature_c");
+        if (a.telemetry.power_watts.has_value()) j.kv_double("power_watts", *a.telemetry.power_watts, 2);
+        else j.kv_null("power_watts");
+        if (a.telemetry.pstate.has_value()) j.kv_uint("pstate", *a.telemetry.pstate);
+        else j.kv_null("pstate");
+        if (a.telemetry.gpu_util_pct.has_value()) j.kv_uint("gpu_util_pct", *a.telemetry.gpu_util_pct);
+        else j.kv_null("gpu_util_pct");
+        if (a.telemetry.mem_util_pct.has_value()) j.kv_uint("mem_util_pct", *a.telemetry.mem_util_pct);
+        else j.kv_null("mem_util_pct");
         j.end_object();
 
         const auto& b = a.budget;
@@ -152,6 +172,10 @@ std::string render_json_report(const ProbeSessionReport& r) {
         j.kv_uint("over_report_gap_bytes", b.over_report_gap_bytes);
         j.kv_double("over_report_gap_mib", static_cast<double>(b.over_report_gap_bytes) / kMiB, 1);
         j.kv_bool("active_spillover", b.active_spillover);
+        j.kv_bool("pdh_available", b.pdh_available);
+        j.kv_uint("pdh_total_dedicated_bytes", b.pdh_total_dedicated_bytes);
+        j.kv_uint("pdh_total_shared_bytes", b.pdh_total_shared_bytes);
+        j.kv_uint("reclaimable_top3_bytes", b.reclaimable_top3_bytes);
 
         j.key("processes");
         j.begin_array();
@@ -165,6 +189,12 @@ std::string render_json_report(const ProbeSessionReport& r) {
             } else {
                 j.kv_null("used_bytes");
             }
+            if (p.shared_bytes.has_value()) {
+                j.kv_uint("shared_bytes", *p.shared_bytes);
+            } else {
+                j.kv_null("shared_bytes");
+            }
+            j.kv_bool("is_system", p.is_system);
             j.kv_bool("access_denied", p.access_denied);
             j.end_object();
         }

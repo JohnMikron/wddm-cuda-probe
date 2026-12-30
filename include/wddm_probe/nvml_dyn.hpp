@@ -58,6 +58,11 @@ struct nvmlPciInfo_t {
     char busId[32];
 };
 
+struct nvmlUtilization_t {
+    unsigned int gpu;
+    unsigned int memory;
+};
+
 class NvmlApi {
 public:
     NvmlApi() = default;
@@ -74,7 +79,8 @@ public:
 
     bool query_memory(nvmlDevice_t dev, VramBudgetReport& out) const;
     PcieLinkInfo query_pcie_link(nvmlDevice_t dev, const std::string& bus_id) const;
-    Bar1Info query_bar1(nvmlDevice_t dev) const;
+    Bar1Info query_bar1(nvmlDevice_t dev, std::uint64_t dedicated_bytes) const;
+    GpuLiveTelemetry query_telemetry(nvmlDevice_t dev) const;
     std::vector<ProcessVramEntry> query_processes(nvmlDevice_t dev, bool redact_procs) const;
 
 private:
@@ -95,6 +101,10 @@ private:
     nvmlReturn_t (*nvmlDeviceGetCurrPcieLinkWidth_)(nvmlDevice_t device, unsigned int* width) = nullptr;
     nvmlReturn_t (*nvmlDeviceGetMaxPcieLinkWidth_)(nvmlDevice_t device, unsigned int* width) = nullptr;
     nvmlReturn_t (*nvmlDeviceGetBAR1MemoryInfo_)(nvmlDevice_t device, nvmlBAR1Memory_t* bar1) = nullptr;
+    nvmlReturn_t (*nvmlDeviceGetTemperature_)(nvmlDevice_t device, unsigned int sensor_type, unsigned int* temp) = nullptr;
+    nvmlReturn_t (*nvmlDeviceGetPowerUsage_)(nvmlDevice_t device, unsigned int* power_mw) = nullptr;
+    nvmlReturn_t (*nvmlDeviceGetPerformanceState_)(nvmlDevice_t device, unsigned int* pstate) = nullptr;
+    nvmlReturn_t (*nvmlDeviceGetUtilizationRates_)(nvmlDevice_t device, nvmlUtilization_t* util) = nullptr;
     nvmlReturn_t (*nvmlDeviceGetGraphicsRunningProcesses_v3_)(nvmlDevice_t device, unsigned int* count, nvmlProcessInfo_t* infos) = nullptr;
     nvmlReturn_t (*nvmlDeviceGetGraphicsRunningProcesses_v2_)(nvmlDevice_t device, unsigned int* count, nvmlProcessInfo_t* infos) = nullptr;
     nvmlReturn_t (*nvmlDeviceGetComputeRunningProcesses_v3_)(nvmlDevice_t device, unsigned int* count, nvmlProcessInfo_t* infos) = nullptr;
