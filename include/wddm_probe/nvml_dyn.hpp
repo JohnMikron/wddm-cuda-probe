@@ -78,7 +78,10 @@ public:
     nvmlDevice_t find_device_by_pci_bus_id(const std::string& pci_bus_id) const;
 
     bool query_memory(nvmlDevice_t dev, VramBudgetReport& out) const;
-    PcieLinkInfo query_pcie_link(nvmlDevice_t dev, const std::string& bus_id) const;
+    PcieLinkInfo query_pcie_link(nvmlDevice_t dev,
+                                 const std::string& bus_id,
+                                 bool active_p0 = false,
+                                 std::uint32_t idle_gen = 0) const;
     Bar1Info query_bar1(nvmlDevice_t dev, std::uint64_t dedicated_bytes) const;
     GpuLiveTelemetry query_telemetry(nvmlDevice_t dev) const;
     std::vector<ProcessVramEntry> query_processes(nvmlDevice_t dev, bool redact_procs) const;

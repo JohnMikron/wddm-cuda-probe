@@ -18,6 +18,10 @@ struct CliOptions {
     bool watch_mode = false;
     std::uint32_t watch_interval_ms = 1000u;
     std::optional<std::uint32_t> watch_count;
+    std::string gguf_path;
+    std::uint32_t gguf_ctx = 8192u;
+    std::string gguf_kv = "f16";
+    std::uint32_t gguf_parallel = 1u;
     bool show_help = false;
     bool show_version = false;
     std::optional<int> device_index;
@@ -66,15 +70,20 @@ struct ProcessVramEntry {
     std::optional<std::uint64_t> shared_bytes;
     bool is_system = false;
     bool access_denied = false;
+    bool likely_spilling = false;
 };
 
 struct PcieLinkInfo {
     bool available = false;
+    std::uint32_t idle_gen = 0;
     std::uint32_t curr_gen = 0;
     std::uint32_t max_gen = 0;
     std::uint32_t curr_width = 0;
     std::uint32_t max_width = 0;
+    bool width_degraded = false;
+    bool gen_degraded = false;
     bool degraded = false;
+    bool active_p0_sampled = false;
     std::string bus_id;
 };
 
@@ -124,8 +133,12 @@ struct VramBudgetReport {
     std::uint64_t system_external_used_bytes = 0;
     std::uint64_t dwm_safety_margin_bytes = 256ULL * 1024ULL * 1024ULL;
     std::uint64_t safe_alloc_bytes = 0;
+    std::uint64_t max_reclaimable_safe_bytes = 0;
     std::uint64_t over_report_gap_bytes = 0;
     bool active_spillover = false;
+    bool external_spillover_active = false;
+    std::string top_spilling_process;
+    std::uint64_t top_spilling_shared_bytes = 0;
 
     bool pdh_available = false;
     std::uint64_t pdh_total_dedicated_bytes = 0;
@@ -163,12 +176,17 @@ struct BandwidthReport {
     std::uint32_t core_clock_khz = 0;
     std::uint32_t bus_width_bits = 0;
     std::uint32_t sm_count = 0;
+    std::uint32_t async_engine_count = 0;
     double theoretical_dram_gbps = 0.0;
 
     bool pcie_ok = false;
     std::uint32_t pcie_buffer_mib = 32;
     double pcie_htod_gbps = 0.0;
     double pcie_dtoh_gbps = 0.0;
+    bool pageable_ok = false;
+    double pageable_htod_gbps = 0.0;
+    bool pcie_bidir_ok = false;
+    double pcie_bidir_gbps = 0.0;
 
     bool l2_ok = false;
     std::uint32_t l2_buffer_kib = 0;
@@ -239,6 +257,9 @@ struct AdapterReport {
     std::uint64_t luid_u64 = 0;
     std::string luid_hex;
     bool is_software = false;
+    std::uint32_t wddm_version_raw = 0;
+    std::string wddm_version_str;
+    std::string gpu_role;
 
     bool cuda_matched = false;
     int cuda_device = -1;

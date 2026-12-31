@@ -2,10 +2,91 @@
 
 #include <cstdio>
 #include <cstring>
+#include <optional>
 
 namespace wddm_probe {
 
 namespace {
+
+using D3DKMT_HANDLE = UINT;
+
+struct D3DKMT_OPENADAPTERFROMLUID_MIN {
+    LUID AdapterLuid;
+    D3DKMT_HANDLE hAdapter;
+};
+
+struct D3DKMT_CLOSEADAPTER_MIN {
+    D3DKMT_HANDLE hAdapter;
+};
+
+struct D3DKMT_QUERYADAPTERINFO_MIN {
+    D3DKMT_HANDLE hAdapter;
+    UINT Type;
+    VOID* pPrivateDriverData;
+    UINT PrivateDriverDataSize;
+};
+
+constexpr UINT kKmtQaiTypeDriverVersion = 13u;
+
+using OpenAdapterFromLuidFn = LONG(WINAPI*)(D3DKMT_OPENADAPTERFROMLUID_MIN*);
+using QueryAdapterInfoFn = LONG(WINAPI*)(const D3DKMT_QUERYADAPTERINFO_MIN*);
+using CloseAdapterFn = LONG(WINAPI*)(const D3DKMT_CLOSEADAPTER_MIN*);
+
+std::string format_wddm_version(std::uint32_t raw) {
+    if (raw < 1000u) {
+        return {};
+    }
+    const std::uint32_t major = raw / 1000u;
+    const std::uint32_t minor = (raw % 1000u) / 100u;
+    char buf[32]{};
+    std::snprintf(buf, sizeof(buf), "WDDM %u.%u", major, minor);
+    return std::string(buf);
+}
+
+void query_wddm_driver_version(const LUID& luid, std::uint32_t& out_raw, std::string& out_str) {
+    out_raw = 0;
+    out_str.clear();
+    HMODULE gdi = LoadLibraryExW(L"gdi32.dll", nullptr, LOAD_LIBRARY_SEARCH_SYSTEM32);
+    if (!gdi) {
+        return;
+    }
+    auto fn_open = reinterpret_cast<OpenAdapterFromLuidFn>(GetProcAddress(gdi, "D3DKMTOpenAdapterFromLuid"));
+    auto fn_query = reinterpret_cast<QueryAdapterInfoFn>(GetProcAddress(gdi, "D3DKMTQueryAdapterInfo"));
+    auto fn_close = reinterpret_cast<CloseAdapterFn>(GetProcAddress(gdi, "D3DKMTCloseAdapter"));
+    if (fn_open && fn_query && fn_close) {
+        D3DKMT_OPENADAPTERFROMLUID_MIN open_arg{};
+        open_arg.AdapterLuid = luid;
+        if (fn_open(&open_arg) == 0 && open_arg.hAdapter != 0) {
+            UINT drv_ver = 0;
+            D3DKMT_QUERYADAPTERINFO_MIN q{};
+            q.hAdapter = open_arg.hAdapter;
+            q.Type = kKmtQaiTypeDriverVersion;
+            q.pPrivateDriverData = &drv_ver;
+            q.PrivateDriverDataSize = sizeof(drv_ver);
+            if (fn_query(&q) == 0 && drv_ver >= 1000u) {
+                out_raw = static_cast<std::uint32_t>(drv_ver);
+                out_str = format_wddm_version(out_raw);
+            }
+            D3DKMT_CLOSEADAPTER_MIN close_arg{open_arg.hAdapter};
+            (void)fn_close(&close_arg);
+        }
+    }
+    FreeLibrary(gdi);
+}
+
+std::optional<LUID> query_preferred_luid(IDXGIFactory6* factory6, DXGI_GPU_PREFERENCE pref) {
+    if (!factory6) {
+        return std::nullopt;
+    }
+    Microsoft::WRL::ComPtr<IDXGIAdapter1> adapter;
+    if (SUCCEEDED(factory6->EnumAdapterByGpuPreference(0, pref, IID_PPV_ARGS(&adapter))) && adapter) {
+        DXGI_ADAPTER_DESC1 desc{};
+        if (SUCCEEDED(adapter->GetDesc1(&desc))) {
+            return desc.AdapterLuid;
+        }
+    }
+    return std::nullopt;
+}
 
 std::string wide_to_utf8(const wchar_t* ws) {
     if (!ws || ws[0] == L'\0') {
@@ -46,6 +127,11 @@ std::vector<DxgiAdapterInfo> enumerate_dxgi_adapters(bool include_software) {
         return out;
     }
 
+    Microsoft::WRL::ComPtr<IDXGIFactory6> factory6;
+    (void)factory1.As(&factory6);
+    const auto hp_luid = query_preferred_luid(factory6.Get(), DXGI_GPU_PREFERENCE_HIGH_PERFORMANCE);
+    const auto mp_luid = query_preferred_luid(factory6.Get(), DXGI_GPU_PREFERENCE_MINIMUM_POWER);
+
     for (UINT idx = 0;; ++idx) {
         Microsoft::WRL::ComPtr<IDXGIAdapter1> adapter1;
         const HRESULT hr = factory1->EnumAdapters1(idx, &adapter1);
@@ -73,6 +159,25 @@ std::vector<DxgiAdapterInfo> enumerate_dxgi_adapters(bool include_software) {
         info.dedicated_system_memory = static_cast<std::uint64_t>(desc.DedicatedSystemMemory);
         info.shared_system_memory = static_cast<std::uint64_t>(desc.SharedSystemMemory);
         info.is_software = is_sw;
+
+        if (!is_sw) {
+            query_wddm_driver_version(desc.AdapterLuid, info.wddm_version_raw, info.wddm_version_str);
+            const bool is_hp = hp_luid.has_value() && std::memcmp(&desc.AdapterLuid, &(*hp_luid), sizeof(LUID)) == 0;
+            const bool is_mp = mp_luid.has_value() && std::memcmp(&desc.AdapterLuid, &(*mp_luid), sizeof(LUID)) == 0;
+            if (is_hp && !is_mp) {
+                info.gpu_role = "High-Performance dGPU";
+            } else if (is_mp && !is_hp) {
+                info.gpu_role = "Power-Saving iGPU";
+            } else if (is_hp && is_mp) {
+                info.gpu_role = (info.dedicated_video_memory >= 512ULL * 1024ULL * 1024ULL)
+                                    ? "High-Performance dGPU"
+                                    : "Power-Saving iGPU";
+            } else {
+                info.gpu_role = "Secondary Adapter";
+            }
+        } else {
+            info.gpu_role = "Software Adapter";
+        }
 
         Microsoft::WRL::ComPtr<IDXGIAdapter3> adapter3;
         if (SUCCEEDED(adapter1.As(&adapter3)) && adapter3) {

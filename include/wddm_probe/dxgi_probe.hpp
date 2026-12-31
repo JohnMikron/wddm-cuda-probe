@@ -23,6 +23,9 @@ struct DxgiAdapterInfo {
     std::uint64_t dedicated_system_memory = 0;
     std::uint64_t shared_system_memory = 0;
     bool is_software = false;
+    std::uint32_t wddm_version_raw = 0;
+    std::string wddm_version_str;
+    std::string gpu_role; // "High-Performance dGPU", "Power-Saving iGPU", or "Secondary Adapter"
     Microsoft::WRL::ComPtr<IDXGIAdapter3> adapter3;
 };
 

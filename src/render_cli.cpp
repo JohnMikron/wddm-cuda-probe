@@ -59,7 +59,7 @@ std::string fmt_overlap_class(OverlapClassification c) {
 
 } // namespace
 
-std::string render_cli_report(const ProbeSessionReport& r, bool use_color) {
+std::string render_cli_report(const ProbeSessionReport& r, bool use_color, const GgufSessionPlan* gguf) {
     const Ansi c{use_color};
     std::ostringstream os;
 
@@ -127,7 +127,15 @@ std::string render_cli_report(const ProbeSessionReport& r, bool use_color) {
 
     for (const auto& a : r.adapters) {
         os << "\n" << std::string(78, '-') << "\n";
-        os << c.bold() << c.cyan() << "Adapter [DXGI #" << a.dxgi_index << "]: " << a.name << c.reset() << "\n";
+        os << c.bold() << c.cyan() << "Adapter [DXGI #" << a.dxgi_index << "]: " << a.name << c.reset();
+        if (!a.wddm_version_str.empty() || !a.gpu_role.empty()) {
+            os << "  " << c.dim() << "[";
+            if (!a.wddm_version_str.empty()) os << a.wddm_version_str;
+            if (!a.wddm_version_str.empty() && !a.gpu_role.empty()) os << " | ";
+            if (!a.gpu_role.empty()) os << a.gpu_role;
+            os << "]" << c.reset();
+        }
+        os << "\n";
         os << "  AdapterLuid     : 0x" << a.luid_hex;
         if (a.cuda_matched) {
             os << " <-> " << c.green() << "CUDA Device " << a.cuda_device
@@ -153,10 +161,20 @@ std::string render_cli_report(const ProbeSessionReport& r, bool use_color) {
                 if (!a.pcie.bus_id.empty()) {
                     os << a.pcie.bus_id << " | ";
                 }
-                os << "Gen" << a.pcie.curr_gen << " (max Gen" << a.pcie.max_gen << ") x"
-                   << a.pcie.curr_width << " (max x" << a.pcie.max_width << ")";
-                if (a.pcie.degraded) {
+                if (a.pcie.idle_gen > 0 && a.pcie.idle_gen < a.pcie.curr_gen) {
+                    os << "Gen" << a.pcie.curr_gen
+                       << " (idle Gen" << a.pcie.idle_gen << " -> active "
+                       << (a.pcie.active_p0_sampled ? "P0 " : "") << "Gen" << a.pcie.curr_gen
+                       << ", max Gen" << a.pcie.max_gen << ")";
+                } else {
+                    os << "Gen" << a.pcie.curr_gen << " (max Gen" << a.pcie.max_gen << ")";
+                }
+                os << " x" << a.pcie.curr_width << " (max x" << a.pcie.max_width << ")";
+                if (a.pcie.width_degraded) {
                     os << " " << c.red() << "[WIDTH DEGRADED!]" << c.reset();
+                }
+                if (a.pcie.gen_degraded) {
+                    os << " " << c.red() << "[GEN DEGRADED UNDER P0!]" << c.reset();
                 }
             }
             if (a.bar1.available) {
@@ -226,9 +244,13 @@ std::string render_cli_report(const ProbeSessionReport& r, bool use_color) {
             os << "  cuMemGetInfo Free  : " << fmt_mib_d(b.cuda_free_bytes)
                << " (external used: " << fmt_mib_d(b.system_external_used_bytes) << ")\n";
         }
-        os << "  " << c.bold() << "True Safe Ceiling  : " << c.green()
+        os << "  " << c.bold() << "Instant Safe Ceiling: " << c.green()
            << fmt_mib_d(b.safe_alloc_bytes) << c.reset()
-           << c.dim() << "  (incl. 256 MiB DWM margin)" << c.reset() << "\n";
+           << c.dim() << "  (right now, incl. 256 MiB DWM margin)" << c.reset() << "\n";
+        if (b.max_reclaimable_safe_bytes > b.safe_alloc_bytes) {
+            os << "  Max Foreground Ceil : " << fmt_mib_d(b.max_reclaimable_safe_bytes)
+               << c.dim() << "  (if background apps are closed / evicted)" << c.reset() << "\n";
+        }
         if (b.cuda_mem_info_ok || b.nvml_mem_info_ok) {
             os << "  CUDA/SMI Over-Report: ";
             if (b.over_report_gap_bytes >= 512ULL * 1024ULL * 1024ULL) {
@@ -259,7 +281,11 @@ std::string render_cli_report(const ProbeSessionReport& r, bool use_color) {
                     std::snprintf(line, sizeof(line), "    - %-26s pid=%-6u %-16s N/A (WDDM)",
                                   p.name.c_str(), p.pid, p.kind.c_str());
                 }
-                os << line << "\n";
+                os << line;
+                if (p.likely_spilling) {
+                    os << " " << c.red() << c.bold() << "[SPILLING OVER PCIe!]" << c.reset();
+                }
+                os << "\n";
             }
         }
 
@@ -288,15 +314,27 @@ std::string render_cli_report(const ProbeSessionReport& r, bool use_color) {
             os << "\n" << c.bold() << "[4] L2, Cold-DRAM Roofline & Pinned PCIe Bandwidth" << c.reset() << "\n";
             char buf[256]{};
             std::snprintf(buf, sizeof(buf),
-                          "  GPU Memory Specs      : L2=%.2f MiB | Bus=%u-bit | MemClk=%u MHz | SMs=%u | Peak=%.1f GB/s",
+                          "  GPU Memory Specs      : L2=%.2f MiB | Bus=%u-bit | MemClk=%u MHz | SMs=%u | DMA=%u | Peak=%.1f GB/s",
                           static_cast<double>(bw.l2_cache_bytes) / kMiB,
                           bw.bus_width_bits, bw.memory_clock_khz / 1000u, bw.sm_count,
-                          bw.theoretical_dram_gbps);
+                          bw.async_engine_count, bw.theoretical_dram_gbps);
             os << buf << "\n";
             if (bw.pcie_ok) {
                 std::snprintf(buf, sizeof(buf),
                               "  Pinned PCIe (%u MiB)  : HtoD=%.2f GB/s | DtoH=%.2f GB/s",
                               bw.pcie_buffer_mib, bw.pcie_htod_gbps, bw.pcie_dtoh_gbps);
+                os << buf;
+                if (bw.pcie_bidir_ok) {
+                    char bb[64]{};
+                    std::snprintf(bb, sizeof(bb), " | Bidir=%.2f GB/s", bw.pcie_bidir_gbps);
+                    os << bb;
+                }
+                os << "\n";
+            }
+            if (bw.pageable_ok) {
+                std::snprintf(buf, sizeof(buf),
+                              "  Pageable Host (16 MiB): HtoD=%.2f GB/s",
+                              bw.pageable_htod_gbps);
                 os << buf << "\n";
             }
             if (bw.l2_ok) {
@@ -391,6 +429,111 @@ std::string render_cli_report(const ProbeSessionReport& r, bool use_color) {
         }
         for (const auto& rec : rx.recommendations) {
             os << "  * " << rec << "\n";
+        }
+    }
+
+    // Section 7: GGUF Zero-Spill Execution Plan
+    if (gguf && gguf->requested) {
+        os << "\n" << std::string(78, '-') << "\n";
+        os << c.bold() << c.cyan() << "[7] GGUF Zero-Spill Execution Plan (--gguf)" << c.reset() << "\n";
+        if (!gguf->error.empty() && gguf->plans.empty()) {
+            os << "  " << c.red() << "Error: " << gguf->error << c.reset() << "\n";
+        } else if (gguf->is_directory) {
+            os << "  Models Discovered : " << gguf->plans.size()
+               << " (deduplicated, sorted by fit & size)\n\n";
+            os << "  Model                              Arch        Weights   Total@Ctx  Status            Rec            MaxCtx   Tok/s\n";
+            os << "  " << std::string(112, '-') << "\n";
+            for (const auto& p : gguf->plans) {
+                std::string label = p.model.display_name;
+                if (label.size() > 34) label = label.substr(0, 31) + "...";
+                std::string rec = (p.recommend_moe_cpu_experts)
+                                      ? "-ot exps=CPU"
+                                      : (p.fit_status == "NEEDS_Q8_KV"
+                                             ? "q8_0 KV"
+                                             : ("-ngl " + std::to_string(p.recommended_ngl) + "/" + std::to_string(p.model.block_count)));
+                char line[256]{};
+                std::snprintf(line, sizeof(line),
+                              "  %-34s %-10s %6.2f GiB %7.2f GiB  %-17s %-14s %6u  %5.1f",
+                              label.c_str(),
+                              p.model.architecture.substr(0, 10).c_str(),
+                              static_cast<double>(p.model.total_weight_bytes) / (1024.0 * kMiB),
+                              static_cast<double>(p.total_needed_bytes) / (1024.0 * kMiB),
+                              p.fit_status.c_str(),
+                              rec.c_str(),
+                              p.max_safe_ctx,
+                              p.est_tok_s_recommended);
+                os << (p.fits_instant_safe ? c.green() : c.yellow()) << line << c.reset() << "\n";
+            }
+        } else if (!gguf->plans.empty()) {
+            const auto& p = gguf->plans.front();
+            const auto& m = p.model;
+            os << "  Model File        : " << m.file_name;
+            if (m.shard_count > 1u) {
+                os << " (" << m.shard_count << " split shards aggregated)";
+            }
+            os << "\n";
+            os << "  Architecture      : " << m.architecture << " | Quant=" << m.quant_label
+               << " | Layers=" << m.block_count;
+            if (m.is_hybrid_recurrent) {
+                os << " (" << m.attention_layer_count << " attn + " << m.recurrent_layer_count << " recurrent/SSM)";
+            }
+            if (m.is_moe) {
+                os << " | MoE=" << m.expert_used_count << "/" << m.expert_count << " active";
+            }
+            if (m.is_mla) {
+                os << " | MLA(rank=" << m.kv_lora_rank << ")";
+            }
+            if (m.sliding_window > 0) {
+                os << " | SWA=" << m.sliding_window;
+            }
+            os << "\n";
+            os << "  Weights Footprint : " << fmt_mib_d(m.total_weight_bytes);
+            if (m.is_moe) {
+                os << "  (Active/tok: " << fmt_mib_d(m.active_bytes_per_token) << ")";
+            }
+            os << "\n";
+            os << "  KV Cache (" << p.target_kv << ")  : " << fmt_mib_d(p.kv_cache_bytes)
+               << " @ ctx=" << p.target_ctx << " x parallel=" << p.parallel_slots;
+            if (p.recurrent_state_bytes > 0) {
+                os << " + Recurrent State " << fmt_mib_d(p.recurrent_state_bytes);
+            }
+            os << "\n";
+            os << "  Compute Scratch   : " << fmt_mib_d(p.compute_scratch_bytes) << "\n";
+            os << "  Total Needed      : " << c.bold() << fmt_mib_d(p.total_needed_bytes) << c.reset()
+               << "  vs Instant Safe " << fmt_mib_d(p.instant_safe_bytes)
+               << " / Max Foreground " << fmt_mib_d(p.max_reclaimable_safe_bytes) << "\n";
+            os << "  Verdict           : " << (p.fits_instant_safe ? c.green() : c.yellow()) << c.bold()
+               << p.fit_status << c.reset()
+               << " | Max Safe Ctx (" << p.target_kv << ")=" << p.max_safe_ctx << " tok\n";
+            if (p.est_tok_s_gpu > 0.0) {
+                char tbuf[192]{};
+                std::snprintf(tbuf, sizeof(tbuf),
+                              "  Est Decode Speed  : Recommended ~%.1f tok/s | 100%% VRAM ~%.1f tok/s | Spilled ~%.1f tok/s",
+                              p.est_tok_s_recommended, p.est_tok_s_gpu, p.est_tok_s_spilled);
+                os << tbuf << "\n";
+            }
+
+            os << "  Context Matrix (FP16 vs Q8_0 KV against Instant Safe Ceiling):\n";
+            for (const auto& row : p.ctx_matrix) {
+                char rbuf[192]{};
+                const char* st16 = row.fits_f16 ? "FITS 100% GPU"
+                                                : (row.fits_q8 ? "NEEDS Q8_0 KV" : "PARTIAL -ngl");
+                std::snprintf(rbuf, sizeof(rbuf),
+                              "    - ctx %5u : FP16 %6.0f MiB (KV %4.0f) | Q8_0 %6.0f MiB (KV %4.0f) -> %s",
+                              row.ctx,
+                              static_cast<double>(row.total_f16_bytes) / kMiB,
+                              static_cast<double>(row.kv_f16_bytes) / kMiB,
+                              static_cast<double>(row.total_q8_bytes) / kMiB,
+                              static_cast<double>(row.kv_q8_bytes) / kMiB,
+                              st16);
+                os << rbuf;
+                if (!row.fits_f16 && !row.fits_q8) {
+                    os << " (" << row.ngl_if_partial_f16 << "/" << m.block_count << ")";
+                }
+                os << "\n";
+            }
+            os << "  llama-server Cmd  : " << p.llama_server_cmd << "\n";
+            os << "  Ollama Hint       : " << p.ollama_hint << "\n";
         }
     }
 

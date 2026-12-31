@@ -59,6 +59,13 @@ void compute_budget_metrics(VramBudgetReport& b) {
                              ? (ceiling - b.dwm_safety_margin_bytes)
                              : 0;
 
+    // Max Foreground Ceiling achievable if background apps are closed / evicted by WDDM.
+    const std::uint64_t budget_minus_margin =
+        (b.dxgi_memory_info_ok && b.dxgi_local_budget_bytes > b.dwm_safety_margin_bytes)
+            ? (b.dxgi_local_budget_bytes - b.dwm_safety_margin_bytes)
+            : 0;
+    b.max_reclaimable_safe_bytes = std::max(b.safe_alloc_bytes, budget_minus_margin);
+
     const std::uint64_t reported_free = std::max(
         b.cuda_mem_info_ok ? b.cuda_free_bytes : 0ULL,
         b.nvml_mem_info_ok ? b.nvml_free_bytes : 0ULL);
@@ -70,7 +77,7 @@ void compute_budget_metrics(VramBudgetReport& b) {
 
     // Note: Creating a CUDA context on WDDM routinely maps ~64-128 MiB of NON_LOCAL
     // system RAM for driver pushbuffers/command queues even when VRAM is mostly empty.
-    // Flag active spillover only if NON_LOCAL was already significant before context init
+    // Flag self spillover only if NON_LOCAL was already significant before context init
     // OR grew beyond normal driver overhead (> 160 MiB above pre-context baseline).
     const std::uint64_t ctx_delta =
         b.dxgi_non_local_usage_bytes > b.dxgi_non_local_pre_ctx_bytes
@@ -78,7 +85,50 @@ void compute_budget_metrics(VramBudgetReport& b) {
             : 0ULL;
     const bool pre_ctx_spilled = (b.dxgi_non_local_pre_ctx_bytes >= 16ULL * kMiB);
     const bool excess_non_local = (ctx_delta >= 160ULL * kMiB);
-    b.active_spillover = b.dxgi_memory_info_ok && (pre_ctx_spilled || excess_non_local);
+
+    // External-process active spillover detection via PDH Dedicated + Shared counters.
+    b.external_spillover_active = false;
+    b.top_spilling_process.clear();
+    b.top_spilling_shared_bytes = 0;
+
+    const std::uint64_t total_used =
+        b.system_used_bytes > 0 ? b.system_used_bytes : b.pdh_total_dedicated_bytes;
+    const std::uint64_t budget_ref =
+        b.dxgi_local_budget_bytes > 0 ? b.dxgi_local_budget_bytes : b.dedicated_bytes;
+
+    for (auto& p : b.processes) {
+        p.likely_spilling = false;
+        if (p.is_system || p.access_denied) {
+            continue;
+        }
+        const std::uint64_t p_ded = p.used_bytes.value_or(0);
+        const std::uint64_t p_shr = p.shared_bytes.value_or(0);
+        const bool near_budget_spill =
+            (budget_ref > 0 && total_used * 100ULL >= budget_ref * 92ULL && p_shr >= 256ULL * kMiB);
+        const bool massive_shared_spill =
+            (p_shr >= 1024ULL * kMiB && p_ded >= 512ULL * kMiB);
+        if (near_budget_spill || massive_shared_spill) {
+            p.likely_spilling = true;
+            b.external_spillover_active = true;
+            if (p_shr > b.top_spilling_shared_bytes) {
+                b.top_spilling_shared_bytes = p_shr;
+                b.top_spilling_process = p.name;
+            }
+        }
+    }
+
+    if (!b.external_spillover_active &&
+        budget_ref > 0 &&
+        b.pdh_total_shared_bytes >= 768ULL * kMiB &&
+        total_used * 100ULL >= budget_ref * 95ULL) {
+        b.external_spillover_active = true;
+        b.top_spilling_shared_bytes = b.pdh_total_shared_bytes;
+        b.top_spilling_process = "background GPU workloads";
+    }
+
+    b.active_spillover =
+        (b.dxgi_memory_info_ok && (pre_ctx_spilled || excess_non_local)) ||
+        b.external_spillover_active;
 }
 
 VramBudgetReport probe_vram_budget(const DxgiAdapterInfo& dxgi,

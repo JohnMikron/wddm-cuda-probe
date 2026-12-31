@@ -52,7 +52,17 @@ PrescriptionReport build_prescription(const WddmEnvironment& env, const AdapterR
     }
 
     // Targeted warnings & actionable prescriptions.
-    if (b.active_spillover) {
+    if (b.external_spillover_active) {
+        WarningItem w;
+        w.code = "ACTIVE_EXTERNAL_PROCESS_SPILLOVER";
+        w.severity = "critical";
+        w.message = "External process '" + b.top_spilling_process + "' is spilling " +
+                    fmt_mib(b.top_spilling_shared_bytes / kMiB) +
+                    " into Shared System RAM over PCIe.";
+        rx.warnings.push_back(std::move(w));
+        rx.recommendations.push_back(
+            "Reduce layers (-ngl), switch KV cache to q8_0/q4_0, or close VRAM-heavy apps to eliminate active PCIe spillover.");
+    } else if (b.active_spillover) {
         WarningItem w;
         w.code = "ACTIVE_NON_LOCAL_SPILLOVER";
         w.severity = "critical";
@@ -63,7 +73,7 @@ PrescriptionReport build_prescription(const WddmEnvironment& env, const AdapterR
             "Close VRAM-heavy background apps (browsers, Electron apps) before launching an LLM.");
     }
 
-    if (adapter.pcie.available && adapter.pcie.degraded) {
+    if (adapter.pcie.available && adapter.pcie.width_degraded) {
         WarningItem w;
         w.code = "PCIE_WIDTH_DEGRADED";
         w.severity = "warn";
@@ -73,6 +83,17 @@ PrescriptionReport build_prescription(const WddmEnvironment& env, const AdapterR
         rx.recommendations.push_back(
             "Check GPU slot/riser seating and motherboard lane bifurcation: x" +
             std::to_string(adapter.pcie.curr_width) + " severely caps MoE CPU-expert streaming and KV swap.");
+    }
+    if (adapter.pcie.available && adapter.pcie.gen_degraded) {
+        WarningItem w;
+        w.code = "PCIE_GEN_DEGRADED";
+        w.severity = "warn";
+        w.message = "PCIe link stayed at Gen" + std::to_string(adapter.pcie.curr_gen) +
+                    " under active P0 load (hardware supports Gen" + std::to_string(adapter.pcie.max_gen) + ").";
+        rx.warnings.push_back(std::move(w));
+        rx.recommendations.push_back(
+            "Inspect BIOS PCIe link speed setting or riser cable signal integrity: Gen" +
+            std::to_string(adapter.pcie.curr_gen) + " limits host<->GPU transfer bandwidth.");
     }
 
     if (adapter.overlap.executed && adapter.overlap.classification == OverlapClassification::Serialized) {

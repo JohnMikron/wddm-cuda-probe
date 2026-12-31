@@ -57,6 +57,7 @@ add_library(wddm_probe_core STATIC
     src/bandwidth_probe.cpp
     src/stream_overlap.cpp
     src/cliff_probe.cpp
+    src/gguf_planner.cpp
     src/prescription.cpp
     src/watch_mode.cpp
     src/render_cli.cpp
@@ -84,6 +85,7 @@ target_link_libraries(wddm_probe_core
         dxgi
         advapi32
         pdh
+        shell32
 )
 
 add_executable(wddm-cuda-probe
@@ -123,3 +125,7 @@ target_compile_definitions(test_binary_hygiene PRIVATE
 )
 add_test(NAME test_binary_hygiene COMMAND test_binary_hygiene)
 set_tests_properties(test_binary_hygiene PROPERTIES DEPENDS wddm-cuda-probe)
+
+add_executable(test_gguf_planner tests/test_gguf_planner.cpp)
+target_link_libraries(test_gguf_planner PRIVATE wddm_probe_core)
+add_test(NAME test_gguf_planner COMMAND test_gguf_planner)

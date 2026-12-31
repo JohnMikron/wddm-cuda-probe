@@ -268,9 +268,14 @@ bool NvmlApi::query_memory(nvmlDevice_t dev, VramBudgetReport& out) const {
     return false;
 }
 
-PcieLinkInfo NvmlApi::query_pcie_link(nvmlDevice_t dev, const std::string& bus_id) const {
+PcieLinkInfo NvmlApi::query_pcie_link(nvmlDevice_t dev,
+                                      const std::string& bus_id,
+                                      bool active_p0,
+                                      std::uint32_t idle_gen) const {
     PcieLinkInfo info;
     info.bus_id = bus_id;
+    info.idle_gen = idle_gen;
+    info.active_p0_sampled = active_p0;
     if (!initialized_ || !dev) {
         return info;
     }
@@ -290,8 +295,9 @@ PcieLinkInfo NvmlApi::query_pcie_link(nvmlDevice_t dev, const std::string& bus_i
         info.max_gen = mg;
         info.curr_width = cw;
         info.max_width = mw;
-        // Flag width mismatch as degraded; PCIe Gen naturally drops at idle for ASPM/power saving.
-        info.degraded = (ok_cw && ok_mw && cw > 0 && mw > 0 && cw < mw);
+        info.width_degraded = (ok_cw && ok_mw && cw > 0 && mw > 0 && cw < mw);
+        info.gen_degraded = (active_p0 && ok_cg && ok_mg && cg > 0 && mg > 0 && cg < mg);
+        info.degraded = info.width_degraded || info.gen_degraded;
     }
     return info;
 }

@@ -132,37 +132,53 @@ bool parse_pdh_gpu_instance(const std::wstring& instance_name,
     return true;
 }
 
-PdhGpuProcessSnapshot query_pdh_gpu_processes(const LUID& adapter_luid, bool redact_procs) {
-    PdhGpuProcessSnapshot snap;
-
+PdhGpuQuerySession::PdhGpuQuerySession() {
     PDH_HQUERY query = nullptr;
     if (PdhOpenQueryW(nullptr, 0, &query) != ERROR_SUCCESS || !query) {
-        return snap;
+        return;
     }
-
     PDH_HCOUNTER c_ded = nullptr;
     PDH_HCOUNTER c_shr = nullptr;
     const bool ok_ded = PdhAddEnglishCounterW(query, L"\\GPU Process Memory(*)\\Dedicated Usage", 0, &c_ded) == ERROR_SUCCESS;
     const bool ok_shr = PdhAddEnglishCounterW(query, L"\\GPU Process Memory(*)\\Shared Usage", 0, &c_shr) == ERROR_SUCCESS;
-
     if (!ok_ded && !ok_shr) {
         PdhCloseQuery(query);
+        return;
+    }
+    query_ = query;
+    c_ded_ = ok_ded ? c_ded : nullptr;
+    c_shr_ = ok_shr ? c_shr : nullptr;
+}
+
+PdhGpuQuerySession::~PdhGpuQuerySession() {
+    if (query_) {
+        PdhCloseQuery(static_cast<PDH_HQUERY>(query_));
+        query_ = nullptr;
+        c_ded_ = nullptr;
+        c_shr_ = nullptr;
+    }
+}
+
+bool PdhGpuQuerySession::valid() const noexcept {
+    return query_ != nullptr;
+}
+
+PdhGpuProcessSnapshot PdhGpuQuerySession::collect(const LUID& adapter_luid, bool redact_procs) const {
+    PdhGpuProcessSnapshot snap;
+    if (!query_) {
         return snap;
     }
-
-    if (PdhCollectQueryData(query) != ERROR_SUCCESS) {
-        PdhCloseQuery(query);
+    if (PdhCollectQueryData(static_cast<PDH_HQUERY>(query_)) != ERROR_SUCCESS) {
         return snap;
     }
 
     std::map<std::uint32_t, PdhAccum> by_pid;
-    if (ok_ded) {
-        collect_counter_array(c_ded, adapter_luid, true, by_pid);
+    if (c_ded_) {
+        collect_counter_array(static_cast<PDH_HCOUNTER>(c_ded_), adapter_luid, true, by_pid);
     }
-    if (ok_shr) {
-        collect_counter_array(c_shr, adapter_luid, false, by_pid);
+    if (c_shr_) {
+        collect_counter_array(static_cast<PDH_HCOUNTER>(c_shr_), adapter_luid, false, by_pid);
     }
-    PdhCloseQuery(query);
 
     snap.available = true;
     const DWORD self_pid = GetCurrentProcessId();
@@ -218,6 +234,11 @@ PdhGpuProcessSnapshot query_pdh_gpu_processes(const LUID& adapter_luid, bool red
               });
 
     return snap;
+}
+
+PdhGpuProcessSnapshot query_pdh_gpu_processes(const LUID& adapter_luid, bool redact_procs) {
+    PdhGpuQuerySession session;
+    return session.collect(adapter_luid, redact_procs);
 }
 
 } // namespace wddm_probe

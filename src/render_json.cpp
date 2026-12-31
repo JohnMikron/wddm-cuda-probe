@@ -30,7 +30,7 @@ constexpr double kMiB = 1024.0 * 1024.0;
 
 } // namespace
 
-std::string render_json_report(const ProbeSessionReport& r) {
+std::string render_json_report(const ProbeSessionReport& r, const GgufSessionPlan* gguf) {
     JsonWriter j;
     j.begin_object();
     j.kv_string("schema_version", r.schema_version);
@@ -89,6 +89,9 @@ std::string render_json_report(const ProbeSessionReport& r) {
         j.kv_uint("device_id", a.device_id);
         j.kv_string("luid_hex", a.luid_hex);
         j.kv_bool("is_software", a.is_software);
+        j.kv_uint("wddm_version_raw", a.wddm_version_raw);
+        j.kv_string("wddm_version_str", a.wddm_version_str);
+        j.kv_string("gpu_role", a.gpu_role);
         j.kv_bool("cuda_matched", a.cuda_matched);
         if (a.cuda_matched) {
             j.kv_int("cuda_device", a.cuda_device);
@@ -111,11 +114,15 @@ std::string render_json_report(const ProbeSessionReport& r) {
         j.begin_object();
         j.kv_bool("available", a.pcie.available);
         j.kv_string("bus_id", a.pcie.bus_id);
+        j.kv_uint("idle_gen", a.pcie.idle_gen);
         j.kv_uint("curr_gen", a.pcie.curr_gen);
         j.kv_uint("max_gen", a.pcie.max_gen);
         j.kv_uint("curr_width", a.pcie.curr_width);
         j.kv_uint("max_width", a.pcie.max_width);
+        j.kv_bool("width_degraded", a.pcie.width_degraded);
+        j.kv_bool("gen_degraded", a.pcie.gen_degraded);
         j.kv_bool("degraded", a.pcie.degraded);
+        j.kv_bool("active_p0_sampled", a.pcie.active_p0_sampled);
         j.end_object();
 
         j.key("bar1");
@@ -169,9 +176,14 @@ std::string render_json_report(const ProbeSessionReport& r) {
         j.kv_uint("dwm_safety_margin_bytes", b.dwm_safety_margin_bytes);
         j.kv_uint("safe_alloc_bytes", b.safe_alloc_bytes);
         j.kv_double("safe_alloc_mib", static_cast<double>(b.safe_alloc_bytes) / kMiB, 1);
+        j.kv_uint("max_reclaimable_safe_bytes", b.max_reclaimable_safe_bytes);
+        j.kv_double("max_reclaimable_safe_mib", static_cast<double>(b.max_reclaimable_safe_bytes) / kMiB, 1);
         j.kv_uint("over_report_gap_bytes", b.over_report_gap_bytes);
         j.kv_double("over_report_gap_mib", static_cast<double>(b.over_report_gap_bytes) / kMiB, 1);
         j.kv_bool("active_spillover", b.active_spillover);
+        j.kv_bool("external_spillover_active", b.external_spillover_active);
+        j.kv_string("top_spilling_process", b.top_spilling_process);
+        j.kv_uint("top_spilling_shared_bytes", b.top_spilling_shared_bytes);
         j.kv_bool("pdh_available", b.pdh_available);
         j.kv_uint("pdh_total_dedicated_bytes", b.pdh_total_dedicated_bytes);
         j.kv_uint("pdh_total_shared_bytes", b.pdh_total_shared_bytes);
@@ -196,6 +208,7 @@ std::string render_json_report(const ProbeSessionReport& r) {
             }
             j.kv_bool("is_system", p.is_system);
             j.kv_bool("access_denied", p.access_denied);
+            j.kv_bool("spilling", p.likely_spilling);
             j.end_object();
         }
         j.end_array();
@@ -224,11 +237,16 @@ std::string render_json_report(const ProbeSessionReport& r) {
         j.kv_uint("core_clock_khz", a.bandwidth.core_clock_khz);
         j.kv_uint("bus_width_bits", a.bandwidth.bus_width_bits);
         j.kv_uint("sm_count", a.bandwidth.sm_count);
+        j.kv_uint("async_engine_count", a.bandwidth.async_engine_count);
         j.kv_double("theoretical_dram_gbps", a.bandwidth.theoretical_dram_gbps, 2);
         j.kv_bool("pcie_ok", a.bandwidth.pcie_ok);
         j.kv_uint("pcie_buffer_mib", a.bandwidth.pcie_buffer_mib);
         j.kv_double("pcie_htod_gbps", a.bandwidth.pcie_htod_gbps, 2);
         j.kv_double("pcie_dtoh_gbps", a.bandwidth.pcie_dtoh_gbps, 2);
+        j.kv_bool("pageable_ok", a.bandwidth.pageable_ok);
+        j.kv_double("pageable_htod_gbps", a.bandwidth.pageable_htod_gbps, 2);
+        j.kv_bool("pcie_bidir_ok", a.bandwidth.pcie_bidir_ok);
+        j.kv_double("pcie_bidir_gbps", a.bandwidth.pcie_bidir_gbps, 2);
         j.kv_bool("l2_ok", a.bandwidth.l2_ok);
         j.kv_uint("l2_buffer_kib", a.bandwidth.l2_buffer_kib);
         j.kv_double("l2_read_gbps", a.bandwidth.l2_read_gbps, 2);
@@ -308,6 +326,69 @@ std::string render_json_report(const ProbeSessionReport& r) {
         j.end_object();
     }
     j.end_array();
+
+    if (gguf && gguf->requested) {
+        j.kv_bool("gguf_is_directory", gguf->is_directory);
+        j.kv_string("gguf_error", gguf->error);
+        j.key("gguf_models");
+        j.begin_array();
+        for (const auto& p : gguf->plans) {
+            j.begin_object();
+            j.kv_string("file_name", p.model.file_name);
+            j.kv_string("display_name", p.model.display_name);
+            j.kv_string("architecture", p.model.architecture);
+            j.kv_string("quant_label", p.model.quant_label);
+            j.kv_uint("gguf_version", p.model.gguf_version);
+            j.kv_uint("shard_count", p.model.shard_count);
+            j.kv_uint("block_count", p.model.block_count);
+            j.kv_uint("attention_layer_count", p.model.attention_layer_count);
+            j.kv_uint("recurrent_layer_count", p.model.recurrent_layer_count);
+            j.kv_bool("is_moe", p.model.is_moe);
+            j.kv_bool("is_hybrid_recurrent", p.model.is_hybrid_recurrent);
+            j.kv_bool("is_mla", p.model.is_mla);
+            j.kv_uint("total_weight_bytes", p.model.total_weight_bytes);
+            j.kv_uint("active_bytes_per_token", p.model.active_bytes_per_token);
+            j.kv_uint("target_ctx", p.target_ctx);
+            j.kv_string("target_kv", p.target_kv);
+            j.kv_uint("parallel_slots", p.parallel_slots);
+            j.kv_uint("kv_cache_bytes", p.kv_cache_bytes);
+            j.kv_uint("recurrent_state_bytes", p.recurrent_state_bytes);
+            j.kv_uint("compute_scratch_bytes", p.compute_scratch_bytes);
+            j.kv_uint("total_needed_bytes", p.total_needed_bytes);
+            j.kv_uint("instant_safe_bytes", p.instant_safe_bytes);
+            j.kv_uint("max_reclaimable_safe_bytes", p.max_reclaimable_safe_bytes);
+            j.kv_bool("fits_instant_safe", p.fits_instant_safe);
+            j.kv_bool("fits_if_reclaimed", p.fits_if_reclaimed);
+            j.kv_bool("fits_with_q8_kv", p.fits_with_q8_kv);
+            j.kv_bool("fits_with_q4_kv", p.fits_with_q4_kv);
+            j.kv_bool("recommend_moe_cpu_experts", p.recommend_moe_cpu_experts);
+            j.kv_uint("recommended_ngl", p.recommended_ngl);
+            j.kv_uint("max_safe_ctx", p.max_safe_ctx);
+            j.kv_string("fit_status", p.fit_status);
+            j.kv_double("est_tok_s_gpu", p.est_tok_s_gpu, 2);
+            j.kv_double("est_tok_s_spilled", p.est_tok_s_spilled, 2);
+            j.kv_double("est_tok_s_recommended", p.est_tok_s_recommended, 2);
+            j.kv_string("llama_server_cmd", p.llama_server_cmd);
+            j.kv_string("ollama_hint", p.ollama_hint);
+            j.key("ctx_matrix");
+            j.begin_array();
+            for (const auto& row : p.ctx_matrix) {
+                j.begin_object();
+                j.kv_uint("ctx", row.ctx);
+                j.kv_uint("kv_f16_bytes", row.kv_f16_bytes);
+                j.kv_uint("total_f16_bytes", row.total_f16_bytes);
+                j.kv_bool("fits_f16", row.fits_f16);
+                j.kv_uint("kv_q8_bytes", row.kv_q8_bytes);
+                j.kv_uint("total_q8_bytes", row.total_q8_bytes);
+                j.kv_bool("fits_q8", row.fits_q8);
+                j.kv_uint("ngl_if_partial_f16", row.ngl_if_partial_f16);
+                j.end_object();
+            }
+            j.end_array();
+            j.end_object();
+        }
+        j.end_array();
+    }
     j.end_object();
 
     std::string out = j.str();

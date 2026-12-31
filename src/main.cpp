@@ -1,11 +1,13 @@
 #include "wddm_probe/cuda_dyn.hpp"
 #include "wddm_probe/dxgi_probe.hpp"
+#include "wddm_probe/gguf_planner.hpp"
 #include "wddm_probe/nvml_dyn.hpp"
 #include "wddm_probe/probes.hpp"
 #include "wddm_probe/ptx_kernels.hpp"
 #include "wddm_probe/types.hpp"
 
 #include <windows.h>
+#include <shellapi.h>
 
 #include <atomic>
 #include <chrono>
@@ -65,6 +67,35 @@ bool should_use_color(const wddm_probe::CliOptions& opts) {
     return true;
 }
 
+std::string wide_arg_to_utf8(const wchar_t* ws) {
+    if (!ws || ws[0] == L'\0') return {};
+    const int needed = WideCharToMultiByte(CP_UTF8, 0, ws, -1, nullptr, 0, nullptr, nullptr);
+    if (needed <= 1) return {};
+    std::string out(static_cast<std::size_t>(needed - 1), '\0');
+    WideCharToMultiByte(CP_UTF8, 0, ws, -1, out.data(), needed - 1, nullptr, nullptr);
+    return out;
+}
+
+std::wstring utf8_to_wide_path(const std::string& s) {
+    if (s.empty()) return {};
+    const int needed = MultiByteToWideChar(CP_UTF8, 0, s.data(), static_cast<int>(s.size()), nullptr, 0);
+    if (needed <= 0) return {};
+    std::wstring out(static_cast<std::size_t>(needed), L'\0');
+    MultiByteToWideChar(CP_UTF8, 0, s.data(), static_cast<int>(s.size()), out.data(), needed);
+    return out;
+}
+
+struct ScopedArgvW {
+    LPWSTR* argv = nullptr;
+    int argc = 0;
+    ScopedArgvW() {
+        argv = CommandLineToArgvW(GetCommandLineW(), &argc);
+    }
+    ~ScopedArgvW() {
+        if (argv) LocalFree(argv);
+    }
+};
+
 void print_help() {
     std::cout
         << "wddm-cuda-probe v" << WDDM_PROBE_VERSION_STRING << "\n"
@@ -72,17 +103,21 @@ void print_help() {
         << "Usage:\n"
         << "  wddm-cuda-probe.exe [options]\n\n"
         << "Options:\n"
-        << "  --json              Emit deterministic schema v1.0 JSON (or NDJSON with --watch)\n"
-        << "  --device <N>        Probe only hardware DXGI/output index N\n"
-        << "  --probe-cliff       Run opt-in empirical WDDM shared-VRAM spillover cliff detector\n"
-        << "  --watch [ms]        Live lightweight WDDM spillover monitor (default 1000 ms, 0 GPU kernels)\n"
-        << "  --count <N>         Stop --watch after N samples\n"
-        << "  --redact-procs      Anonymize third-party GPU process names (keeps dwm.exe/System)\n"
-        << "  --include-software  Include software DXGI adapters (e.g. Basic Render Driver)\n"
-        << "  --check             Return exit code 3 if any warning (not just critical) is raised\n"
-        << "  --no-color          Disable ANSI terminal colors\n"
-        << "  --version           Print version and exit\n"
-        << "  --help, -h          Print this help and exit\n\n"
+        << "  --json                  Emit deterministic schema v1.0 JSON (or NDJSON with --watch)\n"
+        << "  --device <N>            Probe only hardware DXGI/output index N\n"
+        << "  --probe-cliff           Run opt-in empirical WDDM shared-VRAM spillover cliff detector\n"
+        << "  --gguf <file|dir>       Run zero-spill GGUF planner on a model file, split shard, or directory\n"
+        << "  --ctx <N>               Target context length for --gguf (default 8192, range 128..2097152)\n"
+        << "  --kv <f16|q8_0|q4_0>    Target KV cache type for --gguf (default f16)\n"
+        << "  --parallel <N>          Parallel sequence slots for --gguf (default 1, range 1..256)\n"
+        << "  --watch [ms]            Live lightweight WDDM spillover monitor (default 1000 ms, 0 GPU kernels)\n"
+        << "  --count <N>             Stop --watch after N samples\n"
+        << "  --redact-procs          Anonymize third-party GPU process names (keeps dwm.exe/System)\n"
+        << "  --include-software      Include software DXGI adapters (e.g. Basic Render Driver)\n"
+        << "  --check                 Return exit code 3 if any warning (not just critical) is raised\n"
+        << "  --no-color              Disable ANSI terminal colors\n"
+        << "  --version               Print version and exit\n"
+        << "  --help, -h              Print this help and exit\n\n"
         << "Exit codes:\n"
         << "  0  Healthy (no critical spillover; no warnings in --check mode)\n"
         << "  1  Invalid CLI argument or runtime error\n"
@@ -90,9 +125,9 @@ void print_help() {
         << "  3  Active critical warning flagged (or any warning in --check mode)\n";
 }
 
-bool parse_cli(int argc, char** argv, wddm_probe::CliOptions& opts, std::string& err) {
-    for (int i = 1; i < argc; ++i) {
-        const std::string arg = argv[i];
+bool parse_cli(const std::vector<std::string>& args, wddm_probe::CliOptions& opts, std::string& err) {
+    for (std::size_t i = 1; i < args.size(); ++i) {
+        const std::string& arg = args[i];
         if (arg == "--json") {
             opts.json = true;
         } else if (arg == "--probe-cliff") {
@@ -107,24 +142,24 @@ bool parse_cli(int argc, char** argv, wddm_probe::CliOptions& opts, std::string&
             opts.check_mode = true;
         } else if (arg == "--watch") {
             opts.watch_mode = true;
-            if (i + 1 < argc && argv[i + 1][0] != '-') {
-                const char* val = argv[i + 1];
+            if (i + 1 < args.size() && !args[i + 1].empty() && args[i + 1][0] != '-') {
+                const char* val = args[i + 1].c_str();
                 char* endp = nullptr;
                 const long parsed = std::strtol(val, &endp, 10);
                 if (endp && *endp == '\0' && parsed >= 100 && parsed <= 60000) {
                     opts.watch_interval_ms = static_cast<std::uint32_t>(parsed);
                     ++i;
                 } else {
-                    err = "Invalid --watch interval (expected 100..60000 ms): " + std::string(val);
+                    err = "Invalid --watch interval (expected 100..60000 ms): " + args[i + 1];
                     return false;
                 }
             }
         } else if (arg == "--count") {
-            if (i + 1 >= argc) {
+            if (i + 1 >= args.size()) {
                 err = "Missing integer value after --count";
                 return false;
             }
-            const char* val = argv[++i];
+            const char* val = args[++i].c_str();
             char* endp = nullptr;
             const long parsed = std::strtol(val, &endp, 10);
             if (!endp || *endp != '\0' || parsed < 1 || parsed > 1000000) {
@@ -132,16 +167,59 @@ bool parse_cli(int argc, char** argv, wddm_probe::CliOptions& opts, std::string&
                 return false;
             }
             opts.watch_count = static_cast<std::uint32_t>(parsed);
+        } else if (arg == "--gguf") {
+            if (i + 1 >= args.size()) {
+                err = "Missing file or directory path after --gguf";
+                return false;
+            }
+            opts.gguf_path = args[++i];
+        } else if (arg == "--ctx") {
+            if (i + 1 >= args.size()) {
+                err = "Missing integer value after --ctx";
+                return false;
+            }
+            const char* val = args[++i].c_str();
+            char* endp = nullptr;
+            const long parsed = std::strtol(val, &endp, 10);
+            if (!endp || *endp != '\0' || parsed < 128 || parsed > 2097152) {
+                err = "Invalid --ctx value (expected 128..2097152): " + std::string(val);
+                return false;
+            }
+            opts.gguf_ctx = static_cast<std::uint32_t>(parsed);
+        } else if (arg == "--kv") {
+            if (i + 1 >= args.size()) {
+                err = "Missing KV cache type after --kv (f16, q8_0, or q4_0)";
+                return false;
+            }
+            const std::string kv = args[++i];
+            if (kv != "f16" && kv != "q8_0" && kv != "q4_0") {
+                err = "Invalid --kv value (expected f16, q8_0, or q4_0): " + kv;
+                return false;
+            }
+            opts.gguf_kv = kv;
+        } else if (arg == "--parallel") {
+            if (i + 1 >= args.size()) {
+                err = "Missing integer value after --parallel";
+                return false;
+            }
+            const char* val = args[++i].c_str();
+            char* endp = nullptr;
+            const long parsed = std::strtol(val, &endp, 10);
+            if (!endp || *endp != '\0' || parsed < 1 || parsed > 256) {
+                err = "Invalid --parallel value (expected 1..256): " + std::string(val);
+                return false;
+            }
+            opts.gguf_parallel = static_cast<std::uint32_t>(parsed);
         } else if (arg == "--help" || arg == "-h") {
             opts.show_help = true;
         } else if (arg == "--version") {
             opts.show_version = true;
         } else if (arg == "--device") {
-            if (i + 1 >= argc) {
+            if (i + 1 >= args.size()) {
                 err = "Missing integer value after --device";
                 return false;
             }
-            const char* val = argv[++i];
+            const char* val = args[++i].c_str();
             char* endp = nullptr;
             const long parsed = std::strtol(val, &endp, 10);
             if (!endp || *endp != '\0' || parsed < 0 || parsed > 1024) {
@@ -176,9 +254,26 @@ int main(int argc, char** argv) {
     SetConsoleOutputCP(CP_UTF8);
     SetConsoleCtrlHandler(console_ctrl_handler, TRUE);
 
+    // Parse full UTF-16 Unicode command line via GetCommandLineW + CommandLineToArgvW.
+    std::vector<std::string> utf8_args;
+    {
+        ScopedArgvW wargs;
+        if (wargs.argv && wargs.argc > 0) {
+            utf8_args.reserve(static_cast<std::size_t>(wargs.argc));
+            for (int i = 0; i < wargs.argc; ++i) {
+                utf8_args.push_back(wide_arg_to_utf8(wargs.argv[i]));
+            }
+        } else {
+            utf8_args.reserve(static_cast<std::size_t>(argc));
+            for (int i = 0; i < argc; ++i) {
+                utf8_args.emplace_back(argv[i]);
+            }
+        }
+    }
+
     wddm_probe::CliOptions opts;
     std::string cli_err;
-    if (!parse_cli(argc, argv, opts, cli_err)) {
+    if (!parse_cli(utf8_args, opts, cli_err)) {
         std::cerr << "Error: " << cli_err << "\nRun with --help for usage.\n";
         return 1;
     }
@@ -283,6 +378,9 @@ int main(int argc, char** argv) {
         rep.luid_u64 = wddm_probe::luid_to_u64(dxgi.luid);
         rep.luid_hex = wddm_probe::luid_to_hex(dxgi.luid);
         rep.is_software = dxgi.is_software;
+        rep.wddm_version_raw = dxgi.wddm_version_raw;
+        rep.wddm_version_str = dxgi.wddm_version_str;
+        rep.gpu_role = dxgi.gpu_role;
 
         // Exact 8-byte AdapterLuid pairing (never by device index or adapter name string).
         const CudaDeviceInfo* matched = nullptr;
@@ -307,10 +405,12 @@ int main(int argc, char** argv) {
             rep.integrated = (matched->integrated != 0);
             rep.vmm_supported = (matched->vmm != 0);
 
+            std::uint32_t idle_pcie_gen = 0;
             if (nvml.loaded() && !matched->pci_bus_id.empty()) {
                 nvml_dev = nvml.find_device_by_pci_bus_id(matched->pci_bus_id);
                 if (nvml_dev) {
-                    rep.pcie = nvml.query_pcie_link(nvml_dev, matched->pci_bus_id);
+                    rep.pcie = nvml.query_pcie_link(nvml_dev, matched->pci_bus_id, false, 0u);
+                    idle_pcie_gen = rep.pcie.curr_gen;
                     rep.bar1 = nvml.query_bar1(nvml_dev, dxgi.dedicated_video_memory);
                     rep.telemetry = nvml.query_telemetry(nvml_dev);
                 }
@@ -359,10 +459,21 @@ int main(int argc, char** argv) {
                             cuda, fn_spin_fma, static_cast<std::uint32_t>(matched->sm_count));
                     }
 
-                    // Module 4: L2, Cold-DRAM roofline, and pinned PCIe bandwidth.
+                    // Module 4: L2, Cold-DRAM roofline, and pinned/pageable/bidir PCIe bandwidth.
                     if (!wddm_probe::get_cancel_flag().load()) {
                         rep.bandwidth = wddm_probe::probe_bandwidth(
                             cuda, matched->dev, fn_bw_cs, fn_bw_cg);
+                    }
+
+                    // Re-query NVML PCIe link & telemetry under active P0 load (right after transfers/kernels)
+                    // so idle ASPM P8/Gen1 never masks true link capability or P0 Gen degradation.
+                    if (nvml.loaded() && nvml_dev) {
+                        const wddm_probe::GpuLiveTelemetry active_t = nvml.query_telemetry(nvml_dev);
+                        if (active_t.available) {
+                            rep.telemetry = active_t;
+                        }
+                        const bool is_p0 = active_t.pstate.has_value() && (*active_t.pstate == 0u);
+                        rep.pcie = nvml.query_pcie_link(nvml_dev, matched->pci_bus_id, is_p0, idle_pcie_gen);
                     }
 
                     // Module 5: Opt-in empirical WDDM spillover cliff detector.
@@ -403,13 +514,38 @@ int main(int argc, char** argv) {
         session.adapters.push_back(std::move(rep));
     }
 
+    // Part II: Optional --gguf zero-spill planner intersected with primary GPU telemetry.
+    wddm_probe::GgufSessionPlan gguf_plan;
+    if (!opts.gguf_path.empty()) {
+        gguf_plan.requested = true;
+        if (!session.adapters.empty()) {
+            const wddm_probe::AdapterReport* primary = &session.adapters.front();
+            for (const auto& a : session.adapters) {
+                if (a.cuda_matched) {
+                    primary = &a;
+                    break;
+                }
+            }
+            const std::wstring path_w = utf8_to_wide_path(opts.gguf_path);
+            gguf_plan.plans = wddm_probe::plan_gguf_path(
+                path_w, *primary, opts.gguf_ctx, opts.gguf_kv, opts.gguf_parallel,
+                gguf_plan.is_directory, gguf_plan.error);
+        } else {
+            gguf_plan.error = "No compatible GPU adapter available for GGUF planning";
+        }
+    }
+
     const auto t_end = std::chrono::steady_clock::now();
     session.elapsed_ms = std::chrono::duration<double, std::milli>(t_end - t_start).count();
 
     if (opts.json) {
-        std::cout << wddm_probe::render_json_report(session);
+        std::cout << wddm_probe::render_json_report(session, gguf_plan.requested ? &gguf_plan : nullptr);
     } else {
-        std::cout << wddm_probe::render_cli_report(session, should_use_color(opts));
+        std::cout << wddm_probe::render_cli_report(session, should_use_color(opts), gguf_plan.requested ? &gguf_plan : nullptr);
+    }
+
+    if (gguf_plan.requested && !gguf_plan.error.empty() && gguf_plan.plans.empty()) {
+        return 1;
     }
 
     if (session.adapters.empty() || (opts.device_index.has_value() && !device_filter_matched)) {

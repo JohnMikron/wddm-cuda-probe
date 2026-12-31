@@ -1,9 +1,13 @@
 #include <windows.h>
 
 #include <cctype>
+#include <cstdint>
 #include <cstdlib>
+#include <filesystem>
+#include <fstream>
 #include <iostream>
 #include <string>
+#include <vector>
 
 #ifndef WDDM_PROBE_EXE_PATH
 #error "WDDM_PROBE_EXE_PATH must be defined by CMake"
@@ -291,12 +295,68 @@ int main() {
                     JsonValidator v(line);
                     check(v.validate(), "--watch NDJSON line is strict RFC 8259 JSON");
                     check(line.find("\"mode\":\"watch\"") != std::string::npos, "--watch NDJSON has mode=watch");
+                    check(line.find("\"safe_free_bytes\":") != std::string::npos, "--watch NDJSON has safe_free_bytes");
                     ++line_count;
                 }
                 start = end + 1;
             }
             check(line_count == 2, "--watch --count 2 emitted exactly 2 NDJSON lines");
         }
+    }
+
+    // End-to-end --gguf <file> --json and --gguf <dir> --json validation.
+    {
+        wchar_t tmp_root[MAX_PATH]{};
+        GetTempPathW(MAX_PATH, tmp_root);
+        const std::filesystem::path fdir =
+            std::filesystem::path(tmp_root) / (L"wddm_probe_cli_gguf_" + std::to_wstring(GetCurrentProcessId()));
+        std::filesystem::create_directories(fdir);
+        const std::filesystem::path fpath = fdir / "mini_fixture.gguf";
+
+        std::vector<std::uint8_t> buf;
+        auto push_u32 = [&](std::uint32_t v) {
+            const auto* p = reinterpret_cast<const std::uint8_t*>(&v);
+            buf.insert(buf.end(), p, p + 4);
+        };
+        auto push_u64 = [&](std::uint64_t v) {
+            const auto* p = reinterpret_cast<const std::uint8_t*>(&v);
+            buf.insert(buf.end(), p, p + 8);
+        };
+        auto push_str = [&](const std::string& s) {
+            push_u64(static_cast<std::uint64_t>(s.size()));
+            buf.insert(buf.end(), s.begin(), s.end());
+        };
+        push_u32(0x46554747u); // GGUF
+        push_u32(3u);
+        push_u64(1u); // 1 tensor
+        push_u64(4u); // 4 kvs
+        push_str("general.architecture"); push_u32(8u); push_str("llama");
+        push_str("llama.block_count"); push_u32(4u); push_u32(1u);
+        push_str("llama.embedding_length"); push_u32(4u); push_u32(1024u);
+        push_str("llama.attention.head_count"); push_u32(4u); push_u32(8u);
+        push_str("blk.0.attn_k.weight"); push_u32(2u); push_u64(256u); push_u64(256u); push_u32(12u); push_u64(0u);
+
+        {
+            std::ofstream out(fpath, std::ios::binary);
+            out.write(reinterpret_cast<const char*>(buf.data()), static_cast<std::streamsize>(buf.size()));
+        }
+
+        const auto rf = run_exe("--gguf \"" + fpath.string() + "\" --ctx 4096 --kv q8_0 --json --redact-procs --include-software");
+        check(rf.launched, "--gguf <file> --json launched");
+        check(rf.exit_code == 0 || rf.exit_code == 2 || rf.exit_code == 3, "--gguf <file> exit code valid");
+        JsonValidator vf(rf.stdout_text);
+        check(vf.validate(), "--gguf <file> --json is strict valid RFC 8259 JSON");
+        check(rf.stdout_text.find("\"gguf_models\"") != std::string::npos, "--gguf <file> emits gguf_models");
+        check(rf.stdout_text.find("\"mini_fixture.gguf\"") != std::string::npos, "--gguf <file> includes basename");
+
+        const auto rd = run_exe("--gguf \"" + fdir.string() + "\" --json --redact-procs --include-software");
+        check(rd.launched, "--gguf <dir> --json launched");
+        JsonValidator vd(rd.stdout_text);
+        check(vd.validate(), "--gguf <dir> --json is strict valid RFC 8259 JSON");
+        check(rd.stdout_text.find("\"gguf_is_directory\": true") != std::string::npos, "--gguf <dir> flags directory mode");
+
+        std::error_code ec;
+        std::filesystem::remove_all(fdir, ec);
     }
 
     if (g_failures > 0) {

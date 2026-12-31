@@ -84,8 +84,7 @@ public:
     void value_double(double v, int precision = 2) {
         before_value();
         if (!std::isfinite(v)) {
-            out_.append("null");
-            return;
+            v = 0.0;
         }
         char buf[64]{};
         std::snprintf(buf, sizeof(buf), "%.*f", precision, v);

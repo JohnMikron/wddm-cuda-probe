@@ -2,6 +2,7 @@
 
 #include "wddm_probe/cuda_dyn.hpp"
 #include "wddm_probe/dxgi_probe.hpp"
+#include "wddm_probe/gguf_planner.hpp"
 #include "wddm_probe/nvml_dyn.hpp"
 #include "wddm_probe/types.hpp"
 
@@ -48,8 +49,11 @@ CliffProbeReport probe_wddm_cliff(const CudaApi& cuda,
 PrescriptionReport build_prescription(const WddmEnvironment& env, const AdapterReport& adapter);
 
 // Renderers.
-std::string render_cli_report(const ProbeSessionReport& report, bool use_color);
-std::string render_json_report(const ProbeSessionReport& report);
+std::string render_cli_report(const ProbeSessionReport& report,
+                              bool use_color,
+                              const GgufSessionPlan* gguf = nullptr);
+std::string render_json_report(const ProbeSessionReport& report,
+                               const GgufSessionPlan* gguf = nullptr);
 
 // Live lightweight WDDM spillover monitor (--watch).
 int run_watch_mode(const CliOptions& opts,

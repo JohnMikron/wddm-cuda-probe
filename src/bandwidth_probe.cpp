@@ -92,10 +92,13 @@ bool run_calibrated_bw_probe(const CudaApi& cuda,
         return false;
     }
 
-    // Pilot calibration so every timed launch lands near target_ms while staying <= max_ms.
-    double pilot_total_ms = warmup_ms;
+    // Pilot calibration after warm-up so cold launch latency never fools the L2 pilot.
+    double pilot_total_ms = 0.0;
     std::uint32_t probe_iters = 1u;
-    while (pilot_total_ms < 0.5 && probe_iters < 65536u) {
+    if (!time_kernel_ms(cuda, fn, grid_x, stream, ev_start, ev_end, src, num_vec4, probe_iters, sink, pilot_total_ms)) {
+        return false;
+    }
+    while (pilot_total_ms < 0.8 && probe_iters < 65536u) {
         if (get_cancel_flag().load()) {
             return false;
         }
@@ -165,18 +168,21 @@ BandwidthReport probe_bandwidth(const CudaApi& cuda,
     int core_clk_khz = 0;
     int bus_bits = 0;
     int sm_count = 0;
+    int async_engines = 0;
 
     (void)cuda.cuDeviceGetAttribute(&l2_bytes, CU_DEVICE_ATTRIBUTE_L2_CACHE_SIZE, dev);
     (void)cuda.cuDeviceGetAttribute(&mem_clk_khz, CU_DEVICE_ATTRIBUTE_MEMORY_CLOCK_RATE, dev);
     (void)cuda.cuDeviceGetAttribute(&core_clk_khz, CU_DEVICE_ATTRIBUTE_CLOCK_RATE, dev);
     (void)cuda.cuDeviceGetAttribute(&bus_bits, CU_DEVICE_ATTRIBUTE_GLOBAL_MEMORY_BUS_WIDTH, dev);
     (void)cuda.cuDeviceGetAttribute(&sm_count, CU_DEVICE_ATTRIBUTE_MULTIPROCESSOR_COUNT, dev);
+    (void)cuda.cuDeviceGetAttribute(&async_engines, CU_DEVICE_ATTRIBUTE_ASYNC_ENGINE_COUNT, dev);
 
     rep.l2_cache_bytes = l2_bytes > 0 ? static_cast<std::uint64_t>(l2_bytes) : 0ULL;
     rep.memory_clock_khz = mem_clk_khz > 0 ? static_cast<std::uint32_t>(mem_clk_khz) : 0u;
     rep.core_clock_khz = core_clk_khz > 0 ? static_cast<std::uint32_t>(core_clk_khz) : 0u;
     rep.bus_width_bits = bus_bits > 0 ? static_cast<std::uint32_t>(bus_bits) : 0u;
     rep.sm_count = sm_count > 0 ? static_cast<std::uint32_t>(sm_count) : 1u;
+    rep.async_engine_count = async_engines > 0 ? static_cast<std::uint32_t>(async_engines) : 0u;
     rep.theoretical_dram_gbps = compute_theoretical_dram_gbps(rep.memory_clock_khz, rep.bus_width_bits);
 
     CUstream raw_stream = nullptr;
@@ -240,6 +246,72 @@ BandwidthReport probe_bandwidth(const CudaApi& cuda,
                 rep.pcie_htod_gbps = compute_bandwidth_gbps(kPcieBytes, med_htod);
                 rep.pcie_dtoh_gbps = compute_bandwidth_gbps(kPcieBytes, med_dtoh);
                 rep.pcie_ok = true;
+            }
+
+            // 4A.2: Pageable Host RAM HtoD (16 MiB normal heap buffer)
+            constexpr std::uint64_t kPageableBytes = 16ULL * kMiB;
+            if (!get_cancel_flag().load()) {
+                std::vector<std::uint32_t> pageable_buf(static_cast<std::size_t>(kPageableBytes / 4));
+                fill_pattern(pageable_buf.data(), pageable_buf.size());
+                (void)cuda.cuMemcpyHtoD_v2(dev_buf.get(), pageable_buf.data(), static_cast<std::size_t>(kPageableBytes));
+                std::vector<double> pg_ms;
+                for (int i = 0; i < 3 && !get_cancel_flag().load(); ++i) {
+                    float ms = 0.0f;
+                    if (cuda.cuEventRecord(ev_start.get(), stream.get()) == CUDA_SUCCESS &&
+                        cuda.cuMemcpyHtoDAsync_v2(dev_buf.get(), pageable_buf.data(), static_cast<std::size_t>(kPageableBytes), stream.get()) == CUDA_SUCCESS &&
+                        cuda.cuEventRecord(ev_end.get(), stream.get()) == CUDA_SUCCESS &&
+                        cuda.cuEventSynchronize(ev_end.get()) == CUDA_SUCCESS &&
+                        cuda.cuEventElapsedTime(&ms, ev_start.get(), ev_end.get()) == CUDA_SUCCESS) {
+                        pg_ms.push_back(static_cast<double>(ms));
+                    }
+                }
+                if (!pg_ms.empty()) {
+                    rep.pageable_htod_gbps = compute_bandwidth_gbps(kPageableBytes, median_of(pg_ms));
+                    rep.pageable_ok = true;
+                }
+            }
+
+            // 4A.3: Full-Duplex Bidirectional Pinned PCIe (16 MiB HtoD + 16 MiB DtoH simultaneously on 2 streams)
+            constexpr std::uint64_t kBidirBytes = 16ULL * kMiB;
+            if (!get_cancel_flag().load()) {
+                CUstream raw_s2 = nullptr;
+                CUevent raw_e2 = nullptr;
+                if (cuda.cuStreamCreate(&raw_s2, CU_STREAM_NON_BLOCKING) == CUDA_SUCCESS &&
+                    cuda.cuEventCreate(&raw_e2, CU_EVENT_DEFAULT) == CUDA_SUCCESS) {
+                    UniqueCuStream stream_b(&cuda, raw_s2);
+                    UniqueCuEvent ev_end_b(&cuda, raw_e2);
+                    auto* host_a = static_cast<std::uint8_t*>(host_buf.get());
+                    auto* host_b = host_a + kBidirBytes;
+                    const CUdeviceptr dev_a = dev_buf.get();
+                    const CUdeviceptr dev_b = dev_buf.get() + kBidirBytes;
+
+                    std::vector<double> bidir_ms;
+                    for (int i = 0; i < 3 && !get_cancel_flag().load(); ++i) {
+                        (void)cuda.cuStreamSynchronize(stream.get());
+                        (void)cuda.cuStreamSynchronize(stream_b.get());
+                        float ms_a = 0.0f;
+                        float ms_b = 0.0f;
+                        if (cuda.cuEventRecord(ev_start.get(), stream.get()) == CUDA_SUCCESS &&
+                            cuda.cuStreamWaitEvent(stream_b.get(), ev_start.get(), 0u) == CUDA_SUCCESS &&
+                            cuda.cuMemcpyHtoDAsync_v2(dev_a, host_a, static_cast<std::size_t>(kBidirBytes), stream.get()) == CUDA_SUCCESS &&
+                            cuda.cuMemcpyDtoHAsync_v2(host_b, dev_b, static_cast<std::size_t>(kBidirBytes), stream_b.get()) == CUDA_SUCCESS &&
+                            cuda.cuEventRecord(ev_end.get(), stream.get()) == CUDA_SUCCESS &&
+                            cuda.cuEventRecord(ev_end_b.get(), stream_b.get()) == CUDA_SUCCESS &&
+                            cuda.cuStreamSynchronize(stream.get()) == CUDA_SUCCESS &&
+                            cuda.cuStreamSynchronize(stream_b.get()) == CUDA_SUCCESS &&
+                            cuda.cuEventElapsedTime(&ms_a, ev_start.get(), ev_end.get()) == CUDA_SUCCESS &&
+                            cuda.cuEventElapsedTime(&ms_b, ev_start.get(), ev_end_b.get()) == CUDA_SUCCESS) {
+                            bidir_ms.push_back(static_cast<double>(std::max(ms_a, ms_b)));
+                        }
+                    }
+                    if (!bidir_ms.empty()) {
+                        rep.pcie_bidir_gbps = compute_bandwidth_gbps(kBidirBytes * 2ULL, median_of(bidir_ms));
+                        rep.pcie_bidir_ok = true;
+                    }
+                } else {
+                    if (raw_s2) (void)cuda.cuStreamDestroy_v2(raw_s2);
+                    if (raw_e2) (void)cuda.cuEventDestroy_v2(raw_e2);
+                }
             }
         } else {
             if (raw_host) (void)cuda.cuMemFreeHost(raw_host);

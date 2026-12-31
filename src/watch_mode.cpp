@@ -107,9 +107,13 @@ int run_watch_mode(const CliOptions& opts,
         std::cout << c_bold << c_cyan << "wddm-cuda-probe --watch" << c_reset
                   << " | Adapter [DXGI #" << target->dxgi_index << "]: " << target->name
                   << " | interval=" << opts.watch_interval_ms << " ms (Ctrl+C to stop)\n";
-        std::cout << "  t(s)   Budget(MiB)  DedUsed(MiB)  Shared(MiB)  GPU%  Temp  PSt  Status     Top Consumer\n";
-        std::cout << std::string(96, '-') << "\n";
+        std::cout << "  t(s)   Budget(MiB)  DedUsed(MiB)  SafeFree(MiB)  Shared(MiB)  GPU%  Temp  PSt  Status     Top Consumer\n";
+        std::cout << std::string(110, '-') << "\n";
     }
+
+    // Persistent PDH query session opened once for sub-3 ms per-tick overhead.
+    PdhGpuQuerySession pdh_session;
+    constexpr std::uint64_t kDwmMargin = 256ULL * 1024ULL * 1024ULL;
 
     const auto t0 = std::chrono::steady_clock::now();
     std::uint32_t sample = 0;
@@ -120,7 +124,7 @@ int run_watch_mode(const CliOptions& opts,
         const double elapsed_s = std::chrono::duration<double>(now - t0).count();
 
         const DxgiMemorySnapshot dxgi_mem = query_dxgi_memory(target->adapter3.Get());
-        const PdhGpuProcessSnapshot pdh = query_pdh_gpu_processes(target->luid, opts.redact_procs);
+        const PdhGpuProcessSnapshot pdh = pdh_session.collect(target->luid, opts.redact_procs);
 
         VramBudgetReport nvml_mem{};
         GpuLiveTelemetry telem{};
@@ -134,6 +138,10 @@ int run_watch_mode(const CliOptions& opts,
             nvml_mem.nvml_mem_info_ok ? nvml_mem.nvml_used_bytes : pdh.total_dedicated_bytes;
         const std::uint64_t shared_bytes =
             pdh.available ? pdh.total_shared_bytes : dxgi_mem.non_local_current_usage;
+        const std::uint64_t budget_minus_margin =
+            budget_bytes > kDwmMargin ? (budget_bytes - kDwmMargin) : 0ULL;
+        const std::uint64_t safe_free_bytes =
+            budget_minus_margin > ded_used_bytes ? (budget_minus_margin - ded_used_bytes) : 0ULL;
 
         // Spillover risk alert: dedicated VRAM usage >= 97% of DXGI Local Budget OR
         // process shared system RAM usage >= 512 MiB.
@@ -162,6 +170,7 @@ int run_watch_mode(const CliOptions& opts,
             j.kv_string("adapter", target->name);
             j.kv_uint("dxgi_local_budget_bytes", budget_bytes);
             j.kv_uint("dedicated_used_bytes", ded_used_bytes);
+            j.kv_uint("safe_free_bytes", safe_free_bytes);
             j.kv_uint("shared_used_bytes", shared_bytes);
             if (telem.gpu_util_pct.has_value()) j.kv_uint("gpu_util_pct", *telem.gpu_util_pct);
             else j.kv_null("gpu_util_pct");
@@ -190,10 +199,11 @@ int run_watch_mode(const CliOptions& opts,
 
             char line[256]{};
             std::snprintf(line, sizeof(line),
-                          "%6.1f  %11.0f  %12.0f  %11.0f  %4s  %4s  %3s  ",
+                          "%6.1f  %11.0f  %12.0f  %13.0f  %11.0f  %4s  %4s  %3s  ",
                           elapsed_s,
                           static_cast<double>(budget_bytes) / kMiB,
                           static_cast<double>(ded_used_bytes) / kMiB,
+                          static_cast<double>(safe_free_bytes) / kMiB,
                           static_cast<double>(shared_bytes) / kMiB,
                           gpu_buf, tmp_buf, pst_buf);
 

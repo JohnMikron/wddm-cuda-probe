@@ -101,6 +101,7 @@ void test_budget_and_prescription() {
     ar.pcie.available = true;
     ar.pcie.curr_width = 4;
     ar.pcie.max_width = 16;
+    ar.pcie.width_degraded = true;
     ar.pcie.degraded = true;
     ar.overlap.executed = true;
     ar.overlap.overlap_ratio = 0.12;
@@ -132,10 +133,14 @@ void test_json_writer_escaping() {
     j.begin_object();
     j.kv_string("msg", "line1\n\"quoted\"\\path");
     j.kv_null("empty");
+    j.kv_double("nan_safe", std::nan(""));
+    j.kv_double("inf_safe", HUGE_VAL);
     j.end_object();
     const std::string out = j.str();
     check(out.find("line1\\n\\\"quoted\\\"\\\\path") != std::string::npos, "JSON escaping works");
     check(out.find("\"empty\": null") != std::string::npos, "JSON null formatting works");
+    check(out.find("\"nan_safe\": 0.00") != std::string::npos, "NaN guarded to 0.00");
+    check(out.find("\"inf_safe\": 0.00") != std::string::npos, "Inf guarded to 0.00");
 }
 
 void test_pdh_instance_parser() {
@@ -158,6 +163,54 @@ void test_pdh_instance_parser() {
           "PID 0 PDH instance rejected");
 }
 
+void test_external_spillover_and_active_pcie() {
+    constexpr std::uint64_t kMiB = 1024ULL * 1024ULL;
+    wddm_probe::VramBudgetReport b;
+    b.dedicated_bytes = 12288ULL * kMiB;
+    b.dxgi_memory_info_ok = true;
+    b.dxgi_local_budget_bytes = 11000ULL * kMiB;
+    b.dxgi_local_usage_bytes = 100ULL * kMiB;
+    b.cuda_mem_info_ok = true;
+    b.cuda_total_bytes = 12288ULL * kMiB;
+    b.cuda_free_bytes = 600ULL * kMiB; // 11,688 MiB used (>= 92% of 11,000 budget)
+
+    wddm_probe::ProcessVramEntry p;
+    p.pid = 4242;
+    p.name = "llama-server.exe";
+    p.used_bytes = 9500ULL * kMiB;
+    p.shared_bytes = 1536ULL * kMiB;
+    p.is_system = false;
+    b.processes.push_back(p);
+
+    wddm_probe::compute_budget_metrics(b);
+    check(b.external_spillover_active, "external spillover detected via PDH shared+budget");
+    check(b.active_spillover, "active_spillover set when external process spills");
+    check(b.processes[0].likely_spilling, "offending process flagged likely_spilling");
+    check(b.top_spilling_process == "llama-server.exe", "top_spilling_process recorded");
+    check(b.max_reclaimable_safe_bytes == (11000ULL - 256ULL) * kMiB, "max_reclaimable_safe_bytes computed");
+
+    wddm_probe::WddmEnvironment env;
+    wddm_probe::AdapterReport ar;
+    ar.budget = b;
+    ar.pcie.available = true;
+    ar.pcie.curr_gen = 2;
+    ar.pcie.max_gen = 4;
+    ar.pcie.curr_width = 16;
+    ar.pcie.max_width = 16;
+    ar.pcie.gen_degraded = true;
+    ar.pcie.degraded = true;
+
+    const auto rx = wddm_probe::build_prescription(env, ar);
+    bool saw_ext = false;
+    bool saw_gen = false;
+    for (const auto& w : rx.warnings) {
+        if (w.code == "ACTIVE_EXTERNAL_PROCESS_SPILLOVER") saw_ext = true;
+        if (w.code == "PCIE_GEN_DEGRADED") saw_gen = true;
+    }
+    check(saw_ext, "prescription emits ACTIVE_EXTERNAL_PROCESS_SPILLOVER");
+    check(saw_gen, "prescription emits PCIE_GEN_DEGRADED under P0");
+}
+
 } // namespace
 
 int main() {
@@ -167,6 +220,7 @@ int main() {
     test_basename_and_redaction();
     test_json_writer_escaping();
     test_pdh_instance_parser();
+    test_external_spillover_and_active_pcie();
 
     if (g_failures > 0) {
         std::cerr << g_failures << " assertion(s) failed.\n";
