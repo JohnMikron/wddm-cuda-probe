@@ -1,6 +1,6 @@
 # `wddm-cuda-probe`
 
-A zero-dependency, native Windows 10/11 x64 diagnostic CLI (`~311 KB`) that exposes the hidden **WDDM kernel version & VRAM budget**, **exact per-process Dedicated + Shared VRAM & external spillover detection**, **HAGS async stream overlap**, **L2-only (`.cg`) / Cold-DRAM (`.cs`) / Pinned + Pageable + Bidirectional PCIe rooflines**, **live `--watch` spillover monitoring**, **empirical PCIe spillover cliff detection**, and a **native `< 3 ms` `--gguf` Zero-Spill Planner**.
+A zero-dependency, native Windows 10/11 x64 diagnostic CLI (`~325 KB`) that exposes the hidden **WDDM kernel version & VRAM budget**, **exact per-process Dedicated + Shared VRAM & external spillover detection**, **HAGS async stream overlap**, **L2-only (`.cg`) / Cold-DRAM (`.cs`) / Pinned + Pageable + Bidirectional PCIe rooflines**, **live `--watch` spillover monitoring**, **empirical PCIe spillover cliff detection**, and a **native `< 3 ms` `--gguf` Zero-Spill Planner**.
 
 Built specifically for local LLM users and engine maintainers (`llama.cpp`, `ik_llama.cpp`, `ninfer-all`, `PolyStrata`, `vLLM`, `Ollama`, `LM Studio`, `KoboldCpp`, `ExLlama`).
 
@@ -191,12 +191,12 @@ wddm-cuda-probe --watch | Adapter [DXGI #0]: NVIDIA GeForce RTX 3060 | interval=
 
 ---
 
-## Building from Source (Windows 10/11 + Visual Studio 2022)
+## Building from Source (Windows 10/11 + Visual Studio 2022/2026)
 
 No CUDA Toolkit or external libraries are required:
 
 ```powershell
-cmake -S . -B build -G "Visual Studio 17 2022" -A x64
+cmake -S . -B build -A x64
 cmake --build build --config Release --parallel
 ctest --test-dir build -C Release --output-on-failure
 ```
