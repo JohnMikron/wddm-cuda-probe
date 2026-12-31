@@ -36,15 +36,15 @@ wddm-cuda-probe v1.0.0  (Windows WDDM / DXGI / Dynamic CUDA Diagnostic)
   OS Build        : Windows 11 25H2 (Build 26200.10251)
   HAGS State      : OS Default (Enabled on Win11 22H2+ / WDDM 3.x)
   TDR Config      : TdrDelay=2s (default), TdrDdiDelay=5s (default)
-  Host RAM        : 18.1 / 31.9 GiB free  (Commit free: 18.9 GiB)
+  Host RAM        : 25.5 / 31.9 GiB free  (Commit free: 30.3 GiB)
   Driver Mode     : Dynamic nvcuda.dll + nvml.dll | Driver 610.88 (CUDA API 13.3)
 
 ------------------------------------------------------------------------------
 Adapter [DXGI #0]: NVIDIA GeForce RTX 3060
-  AdapterLuid     : 0x000000000000e0e0 <-> CUDA Device 0 (sm_86) [8-byte LUID matched]
+  AdapterLuid     : 0x000000000000e13c <-> CUDA Device 0 (sm_86) [8-byte LUID matched]
   Features        : VMM=YES | PTX v7.0/sm_50 JIT=OK
   PCIe / BAR1     : 0000:01:00.0 | Gen3 (max Gen3) x16 (max x16) | BAR1=256 MiB (0.25 GiB) (ReBAR=OFF)
-  Live Telemetry  : P0 | 62 C | 46.0 W | GPU=3%
+  Live Telemetry  : P0 | 38 C | 38.0 W | GPU=0%
 
 [2] WDDM VRAM Budget vs nvidia-smi Free Illusion
   Physical Dedicated : 12110 MiB (11.83 GiB)
@@ -52,37 +52,37 @@ Adapter [DXGI #0]: NVIDIA GeForce RTX 3060
   DXGI Local Budget  : 11342 MiB (11.08 GiB)  (OS/WDDM reserve: 945 MiB (0.92 GiB))
   DXGI Local Usage   : 92 MiB (0.09 GiB) (this process)
   DXGI NON_LOCAL Use : 74 MiB (0.07 GiB) [clean — CUDA ctx baseline]
-  NVML Memory        : used 1064 MiB (1.04 GiB) | free 11046 MiB (10.79 GiB) | rsvd 178 MiB (0.17 GiB)
+  NVML Memory        : used 764 MiB (0.75 GiB) | free 11346 MiB (11.08 GiB) | rsvd 178 MiB (0.17 GiB)
   cuMemGetInfo Free  : 11250 MiB (10.99 GiB) (external used: 945 MiB (0.92 GiB))
   True Safe Ceiling  : 10994 MiB (10.74 GiB)  (incl. 256 MiB DWM margin)
-  nvidia-smi Gap     : 256 MiB (0.25 GiB)  (red zone: alloc succeeds but risks PCIe spillover)
-  Active GPU Procs   : 20 total (showing top 8, PDH Dedicated + Shared, basenames only)
-    - System / Protected PID     pid=1704   graphics+compute  449.2 MiB ded |   3.2 MiB shr
-    - proc_11                    pid=12004  graphics+compute  360.3 MiB ded |  18.8 MiB shr
-    - proc_14                    pid=14916  graphics+compute  149.3 MiB ded |   8.8 MiB shr
-    - proc_4                     pid=8756   graphics+compute   60.5 MiB ded |   1.1 MiB shr
-    - proc_10                    pid=11776  graphics+compute   24.4 MiB ded |   0.0 MiB shr
-    - System / Protected PID     pid=1124   wddm               20.8 MiB ded |   0.0 MiB shr
-    - proc_8                     pid=10768  graphics+compute   13.9 MiB ded |   0.3 MiB shr
-    - proc_13                    pid=13352  graphics+compute   12.9 MiB ded |   0.2 MiB shr
+  CUDA/SMI Over-Report: 352 MiB (0.34 GiB)  (allocations in this red zone risk silent WDDM spillover)
+  Active GPU Procs   : 19 total (showing top 8, PDH Dedicated + Shared, basenames only)
+    - System / Protected PID     pid=1716   graphics+compute  430.2 MiB ded |   2.3 MiB shr
+    - proc_14                    pid=15600  graphics+compute  152.0 MiB ded |   5.9 MiB shr
+    - proc_4                     pid=8548   graphics+compute   80.8 MiB ded |   3.7 MiB shr
+    - proc_11                    pid=12552  graphics+compute   26.1 MiB ded |   0.3 MiB shr
+    - proc_2                     pid=6688   graphics+compute   25.2 MiB ded |   0.4 MiB shr
+    - System / Protected PID     pid=1140   wddm               20.9 MiB ded |  14.1 MiB shr
+    - proc_9                     pid=10080  graphics+compute   14.0 MiB ded |   0.2 MiB shr
+    - proc_10                    pid=12072  graphics+compute   13.0 MiB ded |   0.0 MiB shr
 
 [3] HAGS Async Copy vs Compute Stream Overlap
-  Timings (16 MiB x 10) : T_compute=14.52 ms | T_copy=13.76 ms | T_both=14.64 ms
-  Overlap Ratio         : 0.99  -> CONCURRENT (Healthy Async DMA + Compute)
+  Timings (16 MiB x 10) : T_compute=13.92 ms | T_copy=13.64 ms | T_both=13.92 ms
+  Overlap Ratio         : 1.00  -> CONCURRENT (Healthy Async DMA + Compute)
 
 [4] L2, Cold-DRAM Roofline & Pinned PCIe Bandwidth
-  GPU Memory Specs      : L2=2.2 MiB | Bus=192-bit | MemClk=7501 MHz | SMs=28 | Peak=360.0 GB/s
-  Pinned PCIe (32 MiB)  : HtoD=12.18 GB/s | DtoH=13.12 GB/s
-  L2-Resident (.ca)     : 3425.4 GB/s  (1.1 MiB, 9.90 ms)
-  Cold-DRAM (.cs)       : 337.1 GB/s  (93.6% of 360.0 GB/s peak, 64 MiB, 14.13 ms)
+  GPU Memory Specs      : L2=2.25 MiB | Bus=192-bit | MemClk=7501 MHz | SMs=28 | Peak=360.0 GB/s
+  Pinned PCIe (32 MiB)  : HtoD=12.22 GB/s | DtoH=13.12 GB/s
+  L2-Resident (.cg)     : 881.5 GB/s  (1.69 MiB, 9.79 ms)
+  Cold-DRAM (.cs)       : 348.7 GB/s  (96.9% of 360.0 GB/s peak, 64 MiB, 13.66 ms)
 
 [6] Actionable Local LLM Prescriptions
   Theoretical 1-tok/s Decode Ceiling (dense weights, DRAM vs spilled PCIe):
-    -  4 GiB model : FITS | in-VRAM ~78.5 tok/s | if spilled ~2.8 tok/s
-    -  8 GiB model : FITS | in-VRAM ~39.2 tok/s | if spilled ~1.4 tok/s
-    - 10 GiB model : FITS | in-VRAM ~31.4 tok/s | if spilled ~1.1 tok/s
+    -  4 GiB model : FITS | in-VRAM ~81.2 tok/s | if spilled ~2.8 tok/s
+    -  8 GiB model : FITS | in-VRAM ~40.6 tok/s | if spilled ~1.4 tok/s
+    - 10 GiB model : FITS | in-VRAM ~32.5 tok/s | if spilled ~1.1 tok/s
   * Target VRAM cap <= 10994 MiB (ratio 0.89) for llama.cpp/ik_llama.cpp (--fit / -ngl), vLLM (--gpu-memory-utilization 0.89), ninfer-all, PolyStrata, or Ollama/LM Studio.
-  * Closing the top 3 non-system GPU apps would reclaim ~570 MiB (0.56 GiB) of dedicated VRAM.
+  * Closing the top 3 non-system GPU apps would reclaim ~258 MiB (0.25 GiB) of dedicated VRAM.
 ```
 
 ### Live WDDM Spillover Monitor (`--watch 500 --redact-procs`)
@@ -102,22 +102,23 @@ wddm-cuda-probe --watch | Adapter [DXGI #0]: NVIDIA GeForce RTX 3060 | interval=
 
 ```text
 [5] Empirical WDDM Spillover Cliff Probe (--probe-cliff)
-  step 10752 MiB :  339.8 GB/s (103.2%) | NON_LOCAL=90 MiB
-  step 10816 MiB :  344.3 GB/s (104.6%) | NON_LOCAL=90 MiB
-  step 10880 MiB :  344.4 GB/s (104.6%) | NON_LOCAL=90 MiB
-  step 10944 MiB :  340.3 GB/s (103.4%) | NON_LOCAL=90 MiB
-  step 11008 MiB :  345.3 GB/s (104.9%) | NON_LOCAL=90 MiB
-  step 11072 MiB :  346.8 GB/s (105.3%) | NON_LOCAL=90 MiB
-  step 11136 MiB :  346.2 GB/s (105.2%) | NON_LOCAL=90 MiB
-  step 11200 MiB :  347.4 GB/s (105.5%) | NON_LOCAL=90 MiB
-  step 11264 MiB :  341.4 GB/s (103.7%) | NON_LOCAL=90 MiB
-  step 11328 MiB :  343.1 GB/s (104.2%) | NON_LOCAL=90 MiB
-  step 11392 MiB :   11.3 GB/s (  3.4%) | NON_LOCAL=90 MiB  [CLIFF]
-  Cliff Detected : 11392 MiB process alloc (~12337 MiB total VRAM) | 343.1 -> 11.3 GB/s (30.4x penalty)
+  step 10752 MiB :  345.9 GB/s ( 96.1% peak) | NON_LOCAL=90 MiB
+  step 10816 MiB :  344.7 GB/s ( 95.7% peak) | NON_LOCAL=90 MiB
+  step 10880 MiB :  345.4 GB/s ( 95.9% peak) | NON_LOCAL=90 MiB
+  step 10944 MiB :  346.4 GB/s ( 96.2% peak) | NON_LOCAL=90 MiB
+  step 11008 MiB :  346.1 GB/s ( 96.1% peak) | NON_LOCAL=90 MiB
+  step 11072 MiB :  345.6 GB/s ( 96.0% peak) | NON_LOCAL=90 MiB
+  step 11136 MiB :  344.7 GB/s ( 95.7% peak) | NON_LOCAL=90 MiB
+  step 11200 MiB :  345.6 GB/s ( 96.0% peak) | NON_LOCAL=90 MiB
+  step 11264 MiB :  345.6 GB/s ( 96.0% peak) | NON_LOCAL=90 MiB
+  step 11328 MiB :  345.4 GB/s ( 95.9% peak) | NON_LOCAL=90 MiB
+  step 11392 MiB :  344.5 GB/s ( 95.7% peak) | NON_LOCAL=90 MiB
+  step 11456 MiB :   12.4 GB/s (  3.5% peak) | NON_LOCAL=90 MiB  [CLIFF]
+  Cliff Detected : 11456 MiB process alloc (~12401 MiB total VRAM) | 344.5 -> 12.4 GB/s (27.7x penalty)
   Trigger Reason : Bandwidth collapsed below 55% of baseline DRAM speed
 ```
 
-Notice how `cuMemAlloc_v2` returned `CUDA_SUCCESS` at `11,392 MiB` and `NON_LOCAL` stayed flat at `90 MiB` — yet real read bandwidth collapsed **`30.4×`** to exact PCIe Gen3 x16 speed (`11.3 GB/s`). The probe detects the cliff using both bandwidth collapse (`< 55%`) and `NON_LOCAL` growth (`>= 32 MiB`), then frees all VRAM immediately via RAII.
+Notice how `cuMemAlloc_v2` returned `CUDA_SUCCESS` at `11,456 MiB` and `NON_LOCAL` stayed flat at `90 MiB` — yet real read bandwidth collapsed **`27.7×`** to exact PCIe Gen3 x16 speed (`12.4 GB/s`). The probe detects the cliff using both bandwidth collapse (`< 55%`) and `NON_LOCAL` growth (`>= 32 MiB`), then frees all VRAM immediately via RAII.
 
 ---
 

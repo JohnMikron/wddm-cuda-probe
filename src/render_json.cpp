@@ -263,6 +263,7 @@ std::string render_json_report(const ProbeSessionReport& r) {
             j.kv_uint("non_local_mib", s.non_local_mib);
             j.kv_double("bandwidth_gbps", s.bandwidth_gbps, 2);
             j.kv_double("pct_of_baseline", s.pct_of_baseline, 2);
+            j.kv_double("pct_of_peak", s.pct_of_peak, 2);
             j.kv_bool("oom", s.oom);
             j.kv_bool("spilled", s.spilled);
             j.end_object();

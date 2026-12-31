@@ -347,10 +347,10 @@ int main(int argc, char** argv) {
                     rep.ptx_loaded = true;
 
                     wddm_probe::CUfunction fn_bw_cs = nullptr;
-                    wddm_probe::CUfunction fn_bw_ca = nullptr;
+                    wddm_probe::CUfunction fn_bw_cg = nullptr;
                     wddm_probe::CUfunction fn_spin_fma = nullptr;
                     (void)cuda.cuModuleGetFunction(&fn_bw_cs, mod.get(), "probe_bw_v4_u32_cs");
-                    (void)cuda.cuModuleGetFunction(&fn_bw_ca, mod.get(), "probe_bw_v4_u32_ca");
+                    (void)cuda.cuModuleGetFunction(&fn_bw_cg, mod.get(), "probe_bw_v4_u32_cg");
                     (void)cuda.cuModuleGetFunction(&fn_spin_fma, mod.get(), "probe_spin_fma");
 
                     // Module 3: HAGS async copy vs compute stream overlap.
@@ -362,7 +362,7 @@ int main(int argc, char** argv) {
                     // Module 4: L2, Cold-DRAM roofline, and pinned PCIe bandwidth.
                     if (!wddm_probe::get_cancel_flag().load()) {
                         rep.bandwidth = wddm_probe::probe_bandwidth(
-                            cuda, matched->dev, fn_bw_cs, fn_bw_ca);
+                            cuda, matched->dev, fn_bw_cs, fn_bw_cg);
                     }
 
                     // Module 5: Opt-in empirical WDDM spillover cliff detector.

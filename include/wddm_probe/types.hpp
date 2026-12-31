@@ -187,6 +187,7 @@ struct CliffStep {
     std::uint64_t non_local_mib = 0;
     double bandwidth_gbps = 0.0;
     double pct_of_baseline = 0.0;
+    double pct_of_peak = 0.0;
     bool oom = false;
     bool spilled = false;
 };

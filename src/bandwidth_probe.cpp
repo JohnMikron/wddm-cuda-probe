@@ -157,7 +157,7 @@ double compute_bandwidth_gbps(std::uint64_t bytes, double elapsed_ms) noexcept {
 BandwidthReport probe_bandwidth(const CudaApi& cuda,
                                 CUdevice dev,
                                 CUfunction fn_bw_cs,
-                                CUfunction fn_bw_ca) {
+                                CUfunction fn_bw_cg) {
     BandwidthReport rep;
 
     int l2_bytes = 0;
@@ -258,14 +258,14 @@ BandwidthReport probe_bandwidth(const CudaApi& cuda,
     // Compute saturation grid: enough CTAs to keep memory controllers fully busy on any GPU.
     const unsigned int grid_x = std::clamp(rep.sm_count * 8u, 32u, 2048u);
 
-    // 4B: L2-resident read (clamp(L2 / 2, 512 KiB, 16 MiB))
+    // 4B: L2-resident read using .cg (Cache Global, bypasses L1): clamp(L2 * 3/4, 512 KiB, 32 MiB)
     const std::uint64_t l2_target = rep.l2_cache_bytes > 0
-                                        ? std::clamp(rep.l2_cache_bytes / 2ULL, 512ULL * kKiB, 16ULL * kMiB)
+                                        ? std::clamp((rep.l2_cache_bytes * 3ULL) / 4ULL, 512ULL * kKiB, 32ULL * kMiB)
                                         : 512ULL * kKiB;
     // Align to 16-byte vector boundary.
     const std::uint64_t l2_bytes_alloc = (l2_target / 16ULL) * 16ULL;
     rep.l2_buffer_kib = static_cast<std::uint32_t>(l2_bytes_alloc / kKiB);
-    if (fn_bw_ca && !get_cancel_flag().load()) {
+    if (fn_bw_cg && !get_cancel_flag().load()) {
         CUdeviceptr raw_l2 = 0;
         if (cuda.cuMemAlloc_v2(&raw_l2, static_cast<std::size_t>(l2_bytes_alloc)) == CUDA_SUCCESS) {
             UniqueCuMem l2_buf(&cuda, raw_l2);
@@ -274,7 +274,7 @@ BandwidthReport probe_bandwidth(const CudaApi& cuda,
             (void)cuda.cuMemcpyHtoD_v2(l2_buf.get(), init_data.data(), static_cast<std::size_t>(l2_bytes_alloc));
 
             rep.l2_ok = run_calibrated_bw_probe(
-                cuda, fn_bw_ca, grid_x, stream.get(), ev_start.get(), ev_end.get(),
+                cuda, fn_bw_cg, grid_x, stream.get(), ev_start.get(), ev_end.get(),
                 l2_buf.get(), l2_bytes_alloc, sink_buf.get(), 10.0, 20.0,
                 rep.l2_read_gbps, rep.l2_launch_ms);
         }

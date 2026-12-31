@@ -59,8 +59,11 @@ void compute_budget_metrics(VramBudgetReport& b) {
                              ? (ceiling - b.dwm_safety_margin_bytes)
                              : 0;
 
-    if (b.cuda_mem_info_ok && b.cuda_free_bytes > b.safe_alloc_bytes) {
-        b.over_report_gap_bytes = b.cuda_free_bytes - b.safe_alloc_bytes;
+    const std::uint64_t reported_free = std::max(
+        b.cuda_mem_info_ok ? b.cuda_free_bytes : 0ULL,
+        b.nvml_mem_info_ok ? b.nvml_free_bytes : 0ULL);
+    if ((b.cuda_mem_info_ok || b.nvml_mem_info_ok) && reported_free > b.safe_alloc_bytes) {
+        b.over_report_gap_bytes = reported_free - b.safe_alloc_bytes;
     } else {
         b.over_report_gap_bytes = 0;
     }

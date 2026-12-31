@@ -229,13 +229,13 @@ std::string render_cli_report(const ProbeSessionReport& r, bool use_color) {
         os << "  " << c.bold() << "True Safe Ceiling  : " << c.green()
            << fmt_mib_d(b.safe_alloc_bytes) << c.reset()
            << c.dim() << "  (incl. 256 MiB DWM margin)" << c.reset() << "\n";
-        if (b.cuda_mem_info_ok) {
-            os << "  nvidia-smi Gap     : ";
+        if (b.cuda_mem_info_ok || b.nvml_mem_info_ok) {
+            os << "  CUDA/SMI Over-Report: ";
             if (b.over_report_gap_bytes >= 512ULL * 1024ULL * 1024ULL) {
                 os << c.yellow();
             }
             os << fmt_mib_d(b.over_report_gap_bytes) << c.reset()
-               << "  (red zone: alloc succeeds but risks PCIe spillover)\n";
+               << "  (allocations in this red zone risk silent WDDM spillover)\n";
         }
 
         if (!b.processes.empty()) {
@@ -288,7 +288,7 @@ std::string render_cli_report(const ProbeSessionReport& r, bool use_color) {
             os << "\n" << c.bold() << "[4] L2, Cold-DRAM Roofline & Pinned PCIe Bandwidth" << c.reset() << "\n";
             char buf[256]{};
             std::snprintf(buf, sizeof(buf),
-                          "  GPU Memory Specs      : L2=%.1f MiB | Bus=%u-bit | MemClk=%u MHz | SMs=%u | Peak=%.1f GB/s",
+                          "  GPU Memory Specs      : L2=%.2f MiB | Bus=%u-bit | MemClk=%u MHz | SMs=%u | Peak=%.1f GB/s",
                           static_cast<double>(bw.l2_cache_bytes) / kMiB,
                           bw.bus_width_bits, bw.memory_clock_khz / 1000u, bw.sm_count,
                           bw.theoretical_dram_gbps);
@@ -301,7 +301,7 @@ std::string render_cli_report(const ProbeSessionReport& r, bool use_color) {
             }
             if (bw.l2_ok) {
                 std::snprintf(buf, sizeof(buf),
-                              "  L2-Resident (.ca)     : %.1f GB/s  (%.1f MiB, %.2f ms)",
+                              "  L2-Resident (.cg)     : %.1f GB/s  (%.2f MiB, %.2f ms)",
                               bw.l2_read_gbps, static_cast<double>(bw.l2_buffer_kib) / 1024.0,
                               bw.l2_launch_ms);
                 os << buf << "\n";
@@ -328,9 +328,16 @@ std::string render_cli_report(const ProbeSessionReport& r, bool use_color) {
                                       "  step %5llu MiB : OOM | NON_LOCAL=%llu MiB  [CLIFF]",
                                       static_cast<unsigned long long>(s.allocated_mib),
                                       static_cast<unsigned long long>(s.non_local_mib));
+                    } else if (a.bandwidth.theoretical_dram_gbps > 0.0) {
+                        std::snprintf(line, sizeof(line),
+                                      "  step %5llu MiB : %6.1f GB/s (%5.1f%% peak) | NON_LOCAL=%llu MiB%s",
+                                      static_cast<unsigned long long>(s.allocated_mib),
+                                      s.bandwidth_gbps, s.pct_of_peak,
+                                      static_cast<unsigned long long>(s.non_local_mib),
+                                      s.spilled ? "  [CLIFF]" : "");
                     } else {
                         std::snprintf(line, sizeof(line),
-                                      "  step %5llu MiB : %6.1f GB/s (%5.1f%%) | NON_LOCAL=%llu MiB%s",
+                                      "  step %5llu MiB : %6.1f GB/s (%5.1f%% base) | NON_LOCAL=%llu MiB%s",
                                       static_cast<unsigned long long>(s.allocated_mib),
                                       s.bandwidth_gbps, s.pct_of_baseline,
                                       static_cast<unsigned long long>(s.non_local_mib),

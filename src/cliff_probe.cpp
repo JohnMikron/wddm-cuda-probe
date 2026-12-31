@@ -194,14 +194,16 @@ CliffProbeReport probe_wddm_cliff(const CudaApi& cuda,
             cuda, fn_bw_cs, grid_x, stream.get(), ev_start.get(), ev_end.get(),
             chunks.back().get(), pass_iters, sink.get(), bw_gbps);
 
-        if (rep.baseline_bw_gbps <= 0.0 && bw_ok) {
+        if (bw_ok && bw_gbps > rep.baseline_bw_gbps) {
             rep.baseline_bw_gbps = bw_gbps;
-            last_healthy_bw = bw_gbps;
         }
 
         const double pct = (rep.baseline_bw_gbps > 0.0)
                                ? (bw_gbps / rep.baseline_bw_gbps) * 100.0
                                : 0.0;
+        const double pct_peak = (baseline_bw.theoretical_dram_gbps > 0.0)
+                                    ? (bw_gbps / baseline_bw.theoretical_dram_gbps) * 100.0
+                                    : 0.0;
 
         // Trigger immediately on EITHER severe bandwidth drop (< 55% of baseline)
         // OR NON_LOCAL growth >= 32 MiB.
@@ -213,6 +215,7 @@ CliffProbeReport probe_wddm_cliff(const CudaApi& cuda,
         step.non_local_mib = snap.non_local_current_usage / kMiB;
         step.bandwidth_gbps = bw_gbps;
         step.pct_of_baseline = pct;
+        step.pct_of_peak = pct_peak;
         step.spilled = bw_collapsed || non_local_spilled;
         rep.steps.push_back(step);
 

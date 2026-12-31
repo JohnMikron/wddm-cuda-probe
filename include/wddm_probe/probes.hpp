@@ -34,7 +34,7 @@ double compute_bandwidth_gbps(std::uint64_t bytes, double elapsed_ms) noexcept;
 BandwidthReport probe_bandwidth(const CudaApi& cuda,
                                 CUdevice dev,
                                 CUfunction fn_bw_cs,
-                                CUfunction fn_bw_ca);
+                                CUfunction fn_bw_cg);
 
 // Module 5: Opt-in chunked WDDM spillover cliff detector (RAII + Ctrl+C safe).
 CliffProbeReport probe_wddm_cliff(const CudaApi& cuda,

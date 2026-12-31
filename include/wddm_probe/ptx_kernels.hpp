@@ -87,10 +87,10 @@ CS_DONE:
     ret;
 }
 
-// L2-resident read using cache-at-all-levels (.ca) hint so repeated passes
-// measure sustained L2 cache read throughput.
-// Signature: void probe_bw_v4_u32_ca(const uint4* src, uint64_t num_vec4, uint32_t iters, uint32_t* sink)
-.visible .entry probe_bw_v4_u32_ca(
+// L2-resident read using cache-global (.cg) hint: bypasses L1 completely and reads
+// exclusively from L2 cache so sustained L2 bandwidth is measured without L1 hit inflation.
+// Signature: void probe_bw_v4_u32_cg(const uint4* src, uint64_t num_vec4, uint32_t iters, uint32_t* sink)
+.visible .entry probe_bw_v4_u32_cg(
     .param .u64 param_src,
     .param .u64 param_num_vec4,
     .param .u32 param_iters,
@@ -125,19 +125,19 @@ CS_DONE:
     mov.u32 %r_a3, 0;
     mov.u32 %r_iter, 0;
 
-CA_OUTER:
+CG_OUTER:
     setp.lt.u32 %p_loop_iter, %r_iter, %r_iters;
-    @!%p_loop_iter bra CA_DONE;
+    @!%p_loop_iter bra CG_DONE;
 
     mov.u64 %rd_idx, %rd_gid;
 
-CA_INNER:
+CG_INNER:
     setp.lt.u64 %p_loop_idx, %rd_idx, %rd_num;
-    @!%p_loop_idx bra CA_NEXT_ITER;
+    @!%p_loop_idx bra CG_NEXT_ITER;
 
     shl.b64 %rd_off, %rd_idx, 4;
     add.u64 %rd_ptr, %rd_src, %rd_off;
-    ld.global.ca.v4.u32 {%r_v0, %r_v1, %r_v2, %r_v3}, [%rd_ptr];
+    ld.global.cg.v4.u32 {%r_v0, %r_v1, %r_v2, %r_v3}, [%rd_ptr];
 
     xor.b32 %r_a0, %r_a0, %r_v0;
     add.u32 %r_a1, %r_a1, %r_v1;
@@ -145,13 +145,13 @@ CA_INNER:
     add.u32 %r_a3, %r_a3, %r_v3;
 
     add.u64 %rd_idx, %rd_idx, %rd_stride;
-    bra CA_INNER;
+    bra CG_INNER;
 
-CA_NEXT_ITER:
+CG_NEXT_ITER:
     add.u32 %r_iter, %r_iter, 1;
-    bra CA_OUTER;
+    bra CG_OUTER;
 
-CA_DONE:
+CG_DONE:
     xor.b32 %r_acc, %r_a0, %r_a1;
     xor.b32 %r_tmp, %r_a2, %r_a3;
     add.u32 %r_acc, %r_acc, %r_tmp;
