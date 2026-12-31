@@ -2,8 +2,11 @@
 
 #include <algorithm>
 #include <array>
+#include <atomic>
+#include <chrono>
 #include <cmath>
 #include <cstdint>
+#include <thread>
 #include <vector>
 
 namespace wddm_probe {
@@ -136,6 +139,74 @@ bool run_calibrated_bw_probe(const CudaApi& cuda,
     const double total_bytes = static_cast<double>(num_vec4) * 16.0 * static_cast<double>(iters);
     out_gbps = (out_launch_ms > 0.0) ? (total_bytes / (out_launch_ms * 1e6)) : 0.0;
     return out_launch_ms > 0.0;
+}
+
+bool measure_host_dram_mt(double& out_gbps, std::uint32_t& out_threads) {
+    // Baseline x64 (ZERO AVX2) multi-threaded 64 MiB host DRAM read probe (< 8 ms total).
+    constexpr std::size_t kBytes = 64ULL * 1024ULL * 1024ULL;
+    constexpr std::size_t kWords = kBytes / sizeof(std::uint64_t);
+    const std::uint32_t hw = std::thread::hardware_concurrency();
+    const std::uint32_t n_threads = std::clamp(hw > 0u ? hw : 4u, 1u, 16u);
+    out_threads = n_threads;
+
+    std::vector<std::uint64_t> buf(kWords);
+    // Touch pages across threads so OS commits physical RAM cleanly.
+    const std::size_t chunk = (kWords + n_threads - 1u) / n_threads;
+    {
+        std::vector<std::thread> workers;
+        workers.reserve(n_threads);
+        for (std::uint32_t t = 0; t < n_threads; ++t) {
+            const std::size_t beg = t * chunk;
+            const std::size_t end = std::min(kWords, beg + chunk);
+            workers.emplace_back([&, beg, end]() {
+                for (std::size_t i = beg; i < end; i += 64u) {
+                    buf[i] = static_cast<std::uint64_t>(i) * 0x9e3779b97f4a7c15ULL + 1ULL;
+                }
+            });
+        }
+        for (auto& w : workers) w.join();
+    }
+
+    std::atomic<std::uint64_t> sink{0};
+    auto run_pass = [&]() -> double {
+        const auto t0 = std::chrono::steady_clock::now();
+        std::vector<std::thread> workers;
+        workers.reserve(n_threads);
+        for (std::uint32_t t = 0; t < n_threads; ++t) {
+            const std::size_t beg = t * chunk;
+            const std::size_t end = std::min(kWords, beg + chunk);
+            workers.emplace_back([&, beg, end]() {
+                std::uint64_t a0 = 0, a1 = 0, a2 = 0, a3 = 0;
+                const std::uint64_t* p = buf.data();
+                std::size_t i = beg;
+                for (; i + 4u <= end; i += 4u) {
+                    a0 += p[i];
+                    a1 ^= p[i + 1u];
+                    a2 += p[i + 2u];
+                    a3 ^= p[i + 3u];
+                }
+                for (; i < end; ++i) {
+                    a0 += p[i];
+                }
+                sink.fetch_xor(a0 ^ a1 ^ a2 ^ a3, std::memory_order_relaxed);
+            });
+        }
+        for (auto& w : workers) w.join();
+        const auto t1 = std::chrono::steady_clock::now();
+        return std::chrono::duration<double, std::milli>(t1 - t0).count();
+    };
+
+    (void)run_pass(); // warm-up
+    std::vector<double> samples_ms;
+    samples_ms.reserve(3);
+    for (int i = 0; i < 3 && !get_cancel_flag().load(); ++i) {
+        samples_ms.push_back(run_pass());
+    }
+    if (samples_ms.empty()) return false;
+    const double med_ms = median_of(samples_ms);
+    if (med_ms <= 0.0) return false;
+    out_gbps = static_cast<double>(kBytes) / (med_ms * 1e6);
+    return out_gbps > 0.0;
 }
 
 } // namespace
@@ -380,7 +451,12 @@ BandwidthReport probe_bandwidth(const CudaApi& cuda,
         }
     }
 
-    rep.executed = rep.pcie_ok || rep.l2_ok || rep.dram_ok;
+    // 4D: Multi-Threaded Host System RAM Bandwidth (64 MiB, baseline x64 / zero AVX2)
+    if (!get_cancel_flag().load()) {
+        rep.host_dram_ok = measure_host_dram_mt(rep.host_dram_read_gbps, rep.host_dram_threads);
+    }
+
+    rep.executed = rep.pcie_ok || rep.l2_ok || rep.dram_ok || rep.host_dram_ok;
     return rep;
 }
 

@@ -26,8 +26,19 @@ struct GgufModelMetadata {
     std::vector<std::uint32_t> head_count_kv_per_layer;
     std::uint32_t key_length = 0;
     std::uint32_t value_length = 0;
+    std::uint32_t key_length_swa = 0;
+    std::uint32_t value_length_swa = 0;
     std::uint32_t context_length_max = 0;
     std::uint32_t sliding_window = 0;
+    std::uint32_t shared_kv_layers = 0;
+    std::uint32_t full_attention_interval = 0;
+    std::vector<std::uint8_t> sliding_window_pattern;
+    std::vector<std::uint8_t> is_recurrent_layer;
+
+    // SSM / Gated-DeltaNet state dimensions
+    std::uint32_t ssm_inner_size = 0;
+    std::uint32_t ssm_state_size = 0;
+    std::uint32_t ssm_conv_kernel = 0;
 
     // DeepSeek MLA
     std::uint32_t kv_lora_rank = 0;
@@ -37,17 +48,20 @@ struct GgufModelMetadata {
     std::uint32_t expert_count = 0;
     std::uint32_t expert_used_count = 0;
 
-    // Hybrid / Recurrent / Attention classification
+    // Hybrid / Recurrent / Attention / Artifact classification
     std::uint32_t attention_layer_count = 0;
     std::uint32_t recurrent_layer_count = 0;
     bool is_moe = false;
     bool is_hybrid_recurrent = false;
     bool is_mla = false;
+    bool is_vision_mmproj = false;
+    bool is_non_llm_artifact = false;
     bool used_file_size_fallback = false;
 
     // Exact byte breakdown from tensor headers
     std::uint64_t total_weight_bytes = 0;
     std::uint64_t non_block_bytes = 0;
+    std::uint64_t multimodal_tower_bytes = 0;
     std::uint64_t total_routed_expert_bytes = 0;
     std::uint64_t active_bytes_per_token = 0;
     std::vector<std::uint64_t> layer_bytes;
@@ -102,6 +116,7 @@ struct GgufPlanReport {
 struct GgufSessionPlan {
     bool requested = false;
     bool is_directory = false;
+    std::uint32_t skipped_artifacts = 0;
     std::string error;
     std::vector<GgufPlanReport> plans;
 };
@@ -130,6 +145,7 @@ std::vector<GgufPlanReport> plan_gguf_path(const std::wstring& path_w,
                                            const std::string& target_kv,
                                            std::uint32_t parallel_slots,
                                            bool& out_is_directory,
-                                           std::string& out_error);
+                                           std::string& out_error,
+                                           std::uint32_t* out_skipped_artifacts = nullptr);
 
 } // namespace wddm_probe

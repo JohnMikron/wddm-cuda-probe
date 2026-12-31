@@ -337,6 +337,12 @@ std::string render_cli_report(const ProbeSessionReport& r, bool use_color, const
                               bw.pageable_htod_gbps);
                 os << buf << "\n";
             }
+            if (bw.host_dram_ok) {
+                std::snprintf(buf, sizeof(buf),
+                              "  Host System RAM (MT)  : %.1f GB/s  (64 MiB, %u threads)",
+                              bw.host_dram_read_gbps, bw.host_dram_threads);
+                os << buf << "\n";
+            }
             if (bw.l2_ok) {
                 std::snprintf(buf, sizeof(buf),
                               "  L2-Resident (.cg)     : %.1f GB/s  (%.2f MiB, %.2f ms)",
@@ -440,7 +446,11 @@ std::string render_cli_report(const ProbeSessionReport& r, bool use_color, const
             os << "  " << c.red() << "Error: " << gguf->error << c.reset() << "\n";
         } else if (gguf->is_directory) {
             os << "  Models Discovered : " << gguf->plans.size()
-               << " (deduplicated, sorted by fit & size)\n\n";
+               << " (deduplicated, sorted by fit & size";
+            if (gguf->skipped_artifacts > 0u) {
+                os << ", skipped " << gguf->skipped_artifacts << " vocab/mmproj/adapter artifact(s)";
+            }
+            os << ")\n\n";
             os << "  Model                              Arch        Weights   Total@Ctx  Status            Rec            MaxCtx   Tok/s\n";
             os << "  " << std::string(112, '-') << "\n";
             for (const auto& p : gguf->plans) {

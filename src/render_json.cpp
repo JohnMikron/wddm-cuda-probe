@@ -247,6 +247,9 @@ std::string render_json_report(const ProbeSessionReport& r, const GgufSessionPla
         j.kv_double("pageable_htod_gbps", a.bandwidth.pageable_htod_gbps, 2);
         j.kv_bool("pcie_bidir_ok", a.bandwidth.pcie_bidir_ok);
         j.kv_double("pcie_bidir_gbps", a.bandwidth.pcie_bidir_gbps, 2);
+        j.kv_bool("host_dram_ok", a.bandwidth.host_dram_ok);
+        j.kv_double("host_dram_read_gbps", a.bandwidth.host_dram_read_gbps, 2);
+        j.kv_uint("host_dram_threads", a.bandwidth.host_dram_threads);
         j.kv_bool("l2_ok", a.bandwidth.l2_ok);
         j.kv_uint("l2_buffer_kib", a.bandwidth.l2_buffer_kib);
         j.kv_double("l2_read_gbps", a.bandwidth.l2_read_gbps, 2);
@@ -329,6 +332,7 @@ std::string render_json_report(const ProbeSessionReport& r, const GgufSessionPla
 
     if (gguf && gguf->requested) {
         j.kv_bool("gguf_is_directory", gguf->is_directory);
+        j.kv_uint("gguf_skipped_artifacts", gguf->skipped_artifacts);
         j.kv_string("gguf_error", gguf->error);
         j.key("gguf_models");
         j.begin_array();

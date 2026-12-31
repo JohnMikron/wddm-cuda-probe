@@ -28,7 +28,6 @@ constexpr std::uint32_t kGgufMagic = 0x46554747u; // "GGUF" little-endian
 constexpr std::uint64_t kMaxTensors = 1000000ULL;
 constexpr std::uint64_t kMaxKvEntries = 100000ULL;
 constexpr std::uint64_t kMaxKeyLen = 4096ULL;
-constexpr std::uint64_t kMaxScalarStrLen = 1024ULL * 1024ULL;
 constexpr std::uint64_t kMaxArrayCount = 50000000ULL;
 
 bool checked_mul_u64(std::uint64_t a, std::uint64_t b, std::uint64_t& out) noexcept {
@@ -67,6 +66,18 @@ bool ends_with_ci(const std::wstring& s, const std::wstring& suffix) {
         }
     }
     return true;
+}
+
+bool starts_with(const std::string& s, const char* prefix) noexcept {
+    return s.rfind(prefix, 0) == 0;
+}
+
+bool is_multimodal_tensor(const std::string& tname) noexcept {
+    return starts_with(tname, "v.") ||
+           starts_with(tname, "a.") ||
+           starts_with(tname, "mm.") ||
+           starts_with(tname, "vision.") ||
+           starts_with(tname, "audio.");
 }
 
 struct GgmlTypeSpec {
@@ -108,8 +119,47 @@ bool lookup_ggml_type(std::uint32_t type_id, GgmlTypeSpec& out) noexcept {
         case 30: out = {1, 2, "BF16"}; return true;
         case 34: out = {256, 54, "TQ1_0"}; return true;
         case 35: out = {256, 66, "TQ2_0"}; return true;
+        case 36: out = {4, 1, "I2_S"}; return true;
         case 39: out = {32, 17, "MXFP4"}; return true;
         default: return false;
+    }
+}
+
+const char* map_llama_file_type(std::uint32_t ftype) noexcept {
+    switch (ftype) {
+        case 0:  return "F32";
+        case 1:  return "F16";
+        case 2:  return "Q4_0";
+        case 3:  return "Q4_1";
+        case 7:  return "Q8_0";
+        case 10: return "Q2_K";
+        case 11: return "Q3_K_S";
+        case 12: return "Q3_K_M";
+        case 13: return "Q3_K_L";
+        case 14: return "Q4_K_S";
+        case 15: return "Q4_K_M";
+        case 16: return "Q5_K_S";
+        case 17: return "Q5_K_M";
+        case 18: return "Q6_K";
+        case 19: return "IQ2_XXS";
+        case 20: return "IQ2_XS";
+        case 21: return "Q2_K_S";
+        case 22: return "IQ3_XS";
+        case 23: return "IQ3_XXS";
+        case 24: return "IQ1_S";
+        case 25: return "IQ4_NL";
+        case 26: return "IQ3_S";
+        case 27: return "IQ3_M";
+        case 28: return "IQ2_S";
+        case 29: return "IQ2_M";
+        case 30: return "IQ4_XS";
+        case 31: return "IQ1_M";
+        case 32: return "BF16";
+        case 36: return "TQ1_0";
+        case 37: return "TQ2_0";
+        case 38: return "MXFP4";
+        case 40: return "I2_S";
+        default: return nullptr;
     }
 }
 
@@ -289,6 +339,7 @@ bool read_uint_scalar(BufferedWinFile& f, std::uint32_t vtype, std::uint32_t& ou
         case 3: { std::int16_t v = 0; if (!f.read_pod(v)) return false; out = v > 0 ? static_cast<std::uint32_t>(v) : 0u; return true; }
         case 4: { std::uint32_t v = 0; if (!f.read_pod(v)) return false; out = v; return true; }
         case 5: { std::int32_t v = 0; if (!f.read_pod(v)) return false; out = v > 0 ? static_cast<std::uint32_t>(v) : 0u; return true; }
+        case 7: { std::uint8_t v = 0; if (!f.read_pod(v)) return false; out = v ? 1u : 0u; return true; }
         case 10: { std::uint64_t v = 0; if (!f.read_pod(v)) return false; out = static_cast<std::uint32_t>(std::min<std::uint64_t>(v, 0xFFFFFFFFULL)); return true; }
         case 11: { std::int64_t v = 0; if (!f.read_pod(v)) return false; out = v > 0 ? static_cast<std::uint32_t>(std::min<std::int64_t>(v, 0xFFFFFFFFLL)) : 0u; return true; }
         default: return false;
@@ -325,7 +376,6 @@ struct SplitShardInfo {
 
 SplitShardInfo detect_split_shard(const std::wstring& path_w) {
     SplitShardInfo info;
-    // Match suffix: -00001-of-00002.gguf (20 chars before end)
     if (path_w.size() <= 20 || !ends_with_ci(path_w, L".gguf")) {
         return info;
     }
@@ -344,16 +394,24 @@ SplitShardInfo detect_split_shard(const std::wstring& path_w) {
 
 struct RawShardResult {
     bool ok = false;
+    bool is_non_llm_artifact = false;
     std::string error;
     std::uint32_t version = 0;
     std::uint32_t alignment = 32;
     std::uint32_t split_count_kv = 0;
+    std::uint64_t n_tensors = 0;
     std::uint64_t file_size = 0;
     std::uint64_t data_offset = 0;
     bool has_unknown_type = false;
 
     std::string architecture;
+    std::string general_type;
     std::string general_name;
+    std::string general_base_model_name;
+    std::string general_basename;
+    std::string general_size_label;
+    std::optional<std::uint32_t> general_file_type;
+
     std::uint32_t block_count = 0;
     std::uint32_t embedding_length = 0;
     std::uint32_t head_count = 0;
@@ -361,8 +419,16 @@ struct RawShardResult {
     std::vector<std::uint32_t> head_count_kv_per_layer;
     std::uint32_t key_length = 0;
     std::uint32_t value_length = 0;
+    std::uint32_t key_length_swa = 0;
+    std::uint32_t value_length_swa = 0;
     std::uint32_t context_length_max = 0;
     std::uint32_t sliding_window = 0;
+    std::uint32_t shared_kv_layers = 0;
+    std::uint32_t full_attention_interval = 0;
+    std::vector<std::uint8_t> sliding_window_pattern;
+    std::uint32_t ssm_inner_size = 0;
+    std::uint32_t ssm_state_size = 0;
+    std::uint32_t ssm_conv_kernel = 0;
     std::uint32_t kv_lora_rank = 0;
     std::uint32_t qk_rope_head_dim = 0;
     std::uint32_t expert_count = 0;
@@ -370,12 +436,14 @@ struct RawShardResult {
 
     std::uint64_t known_tensor_bytes = 0;
     std::uint64_t non_block_bytes = 0;
+    std::uint64_t multimodal_tower_bytes = 0;
     std::uint64_t routed_expert_bytes = 0;
     std::map<std::uint32_t, std::uint64_t> layer_bytes;
     std::map<std::uint32_t, std::uint64_t> layer_expert_bytes;
-    std::set<std::uint32_t> attn_kv_layers;
+    std::set<std::uint32_t> attn_k_layers;
     std::set<std::uint32_t> recurrent_layers;
     std::map<std::string, std::uint64_t> quant_bytes;
+    std::map<std::string, std::uint64_t> blk_quant_bytes;
 };
 
 RawShardResult parse_single_shard(const std::wstring& path_w, bool parse_kv_metadata) {
@@ -412,10 +480,11 @@ RawShardResult parse_single_shard(const std::wstring& path_w, bool parse_kv_meta
         return r;
     }
     r.version = version;
+    r.n_tensors = n_tensors;
 
-    // Temporary map for arch-prefixed numeric keys since general.architecture can appear at any position.
     std::map<std::string, std::uint32_t> scalar_kvs;
     std::map<std::string, std::vector<std::uint32_t>> array_kvs;
+    std::map<std::string, std::vector<std::uint8_t>> bool_array_kvs;
 
     for (std::uint64_t i = 0; i < n_kv; ++i) {
         std::string key;
@@ -443,40 +512,47 @@ RawShardResult parse_single_shard(const std::wstring& path_w, bool parse_kv_meta
         }
 
         if (key == "general.architecture" && vtype == 8u) {
-            if (!f.read_string(r.architecture, 256)) {
-                r.error = "Corrupt general.architecture";
-                return r;
-            }
+            if (!f.read_string(r.architecture, 256)) { r.error = "Corrupt general.architecture"; return r; }
+        } else if (key == "general.type" && vtype == 8u) {
+            if (!f.read_string(r.general_type, 128)) { r.error = "Corrupt general.type"; return r; }
         } else if (key == "general.name" && vtype == 8u) {
-            if (!f.read_string(r.general_name, 512)) {
-                r.error = "Corrupt general.name";
-                return r;
-            }
+            if (!f.read_string(r.general_name, 512)) { r.error = "Corrupt general.name"; return r; }
+        } else if (key == "general.base_model.0.name" && vtype == 8u) {
+            if (!f.read_string(r.general_base_model_name, 512)) { r.error = "Corrupt general.base_model.0.name"; return r; }
+        } else if (key == "general.basename" && vtype == 8u) {
+            if (!f.read_string(r.general_basename, 256)) { r.error = "Corrupt general.basename"; return r; }
+        } else if (key == "general.size_label" && vtype == 8u) {
+            if (!f.read_string(r.general_size_label, 64)) { r.error = "Corrupt general.size_label"; return r; }
+        } else if (key == "general.file_type") {
+            std::uint32_t ft = 0;
+            if (!read_uint_scalar(f, vtype, ft)) { r.error = "Corrupt general.file_type"; return r; }
+            r.general_file_type = ft;
         } else if (key == "general.alignment") {
             std::uint32_t al = 32;
-            if (!read_uint_scalar(f, vtype, al)) {
-                r.error = "Corrupt general.alignment";
-                return r;
-            }
+            if (!read_uint_scalar(f, vtype, al)) { r.error = "Corrupt general.alignment"; return r; }
             if (al > 0 && al <= 65536u) r.alignment = al;
         } else if (key == "split.count") {
             std::uint32_t sc = 0;
-            if (!read_uint_scalar(f, vtype, sc)) {
-                r.error = "Corrupt split.count";
-                return r;
-            }
+            if (!read_uint_scalar(f, vtype, sc)) { r.error = "Corrupt split.count"; return r; }
             r.split_count_kv = sc;
-        } else if (key.find(".block_count") != std::string::npos ||
-                   key.find(".embedding_length") != std::string::npos ||
-                   key.find(".attention.head_count") != std::string::npos ||
-                   key.find(".attention.key_length") != std::string::npos ||
-                   key.find(".attention.value_length") != std::string::npos ||
-                   key.find(".context_length") != std::string::npos ||
-                   key.find(".attention.sliding_window") != std::string::npos ||
-                   key.find(".attention.kv_lora_rank") != std::string::npos ||
-                   key.find(".attention.qk_rope_head_dim") != std::string::npos ||
-                   key.find(".expert_count") != std::string::npos ||
-                   key.find(".expert_used_count") != std::string::npos) {
+        } else if (key.find(".vision.") == std::string::npos &&
+                   key.find(".audio.") == std::string::npos &&
+                   (key.find(".block_count") != std::string::npos ||
+                    key.find(".embedding_length") != std::string::npos ||
+                    key.find(".attention.head_count") != std::string::npos ||
+                    key.find(".attention.key_length") != std::string::npos ||
+                    key.find(".attention.value_length") != std::string::npos ||
+                    key.find(".attention.shared_kv_layers") != std::string::npos ||
+                    key.find(".attention.sliding_window") != std::string::npos ||
+                    key.find(".attention.kv_lora_rank") != std::string::npos ||
+                    key.find(".attention.qk_rope_head_dim") != std::string::npos ||
+                    key.find(".context_length") != std::string::npos ||
+                    key.find(".full_attention_interval") != std::string::npos ||
+                    key.find(".ssm.inner_size") != std::string::npos ||
+                    key.find(".ssm.state_size") != std::string::npos ||
+                    key.find(".ssm.conv_kernel") != std::string::npos ||
+                    key.find(".expert_count") != std::string::npos ||
+                    key.find(".expert_used_count") != std::string::npos)) {
             if (vtype == 9u && key.find(".attention.head_count_kv") != std::string::npos) {
                 std::uint32_t elem_type = 0;
                 std::uint64_t count = 0;
@@ -495,6 +571,24 @@ RawShardResult parse_single_shard(const std::wstring& path_w, bool parse_kv_meta
                     vals.push_back(v);
                 }
                 array_kvs[key] = std::move(vals);
+            } else if (vtype == 9u && key.find(".attention.sliding_window_pattern") != std::string::npos) {
+                std::uint32_t elem_type = 0;
+                std::uint64_t count = 0;
+                if (!f.read_pod(elem_type) || !f.read_pod(count) || count > 4096ULL) {
+                    r.error = "Corrupt sliding_window_pattern array";
+                    return r;
+                }
+                std::vector<std::uint8_t> vals;
+                vals.reserve(static_cast<std::size_t>(count));
+                for (std::uint64_t k = 0; k < count; ++k) {
+                    std::uint32_t v = 0;
+                    if (!read_uint_scalar(f, elem_type, v)) {
+                        r.error = "Corrupt sliding_window_pattern element";
+                        return r;
+                    }
+                    vals.push_back(v != 0u ? 1u : 0u);
+                }
+                bool_array_kvs[key] = std::move(vals);
             } else {
                 std::uint32_t v = 0;
                 if (read_uint_scalar(f, vtype, v)) {
@@ -515,6 +609,13 @@ RawShardResult parse_single_shard(const std::wstring& path_w, bool parse_kv_meta
     }
 
     if (parse_kv_metadata) {
+        const std::string gt = to_lower_ascii(r.general_type);
+        if (n_tensors == 0ULL || gt == "vocab" || gt == "adapter") {
+            r.is_non_llm_artifact = true;
+            r.error = "Non-runnable GGUF artifact (vocabulary-only or LoRA adapter)";
+            return r;
+        }
+
         const std::string pfx = r.architecture.empty() ? std::string() : (r.architecture + ".");
         auto get_u32 = [&](const std::string& suffix) -> std::uint32_t {
             if (!pfx.empty()) {
@@ -522,7 +623,12 @@ RawShardResult parse_single_shard(const std::wstring& path_w, bool parse_kv_meta
                 if (it != scalar_kvs.end()) return it->second;
             }
             for (const auto& [k, v] : scalar_kvs) {
-                if (k.size() >= suffix.size() && k.compare(k.size() - suffix.size(), suffix.size(), suffix) == 0) {
+                if (k.find(".vision.") != std::string::npos || k.find(".audio.") != std::string::npos) {
+                    continue;
+                }
+                if (k.size() >= suffix.size() &&
+                    k.compare(k.size() - suffix.size(), suffix.size(), suffix) == 0 &&
+                    (k.size() == suffix.size() || k[k.size() - suffix.size() - 1] == '.')) {
                     return v;
                 }
             }
@@ -535,8 +641,15 @@ RawShardResult parse_single_shard(const std::wstring& path_w, bool parse_kv_meta
         r.head_count_kv_default = get_u32("attention.head_count_kv");
         r.key_length = get_u32("attention.key_length");
         r.value_length = get_u32("attention.value_length");
+        r.key_length_swa = get_u32("attention.key_length_swa");
+        r.value_length_swa = get_u32("attention.value_length_swa");
         r.context_length_max = get_u32("context_length");
         r.sliding_window = get_u32("attention.sliding_window");
+        r.shared_kv_layers = get_u32("attention.shared_kv_layers");
+        r.full_attention_interval = get_u32("full_attention_interval");
+        r.ssm_inner_size = get_u32("ssm.inner_size");
+        r.ssm_state_size = get_u32("ssm.state_size");
+        r.ssm_conv_kernel = get_u32("ssm.conv_kernel");
         r.kv_lora_rank = get_u32("attention.kv_lora_rank");
         r.qk_rope_head_dim = get_u32("attention.qk_rope_head_dim");
         r.expert_count = get_u32("expert_count");
@@ -550,6 +663,19 @@ RawShardResult parse_single_shard(const std::wstring& path_w, bool parse_kv_meta
             for (const auto& [k, vec] : array_kvs) {
                 if (k.find(".attention.head_count_kv") != std::string::npos) {
                     r.head_count_kv_per_layer = vec;
+                    break;
+                }
+            }
+        }
+
+        const std::string swa_key = pfx + "attention.sliding_window_pattern";
+        auto sit = bool_array_kvs.find(swa_key);
+        if (sit != bool_array_kvs.end()) {
+            r.sliding_window_pattern = sit->second;
+        } else {
+            for (const auto& [k, vec] : bool_array_kvs) {
+                if (k.find(".attention.sliding_window_pattern") != std::string::npos) {
+                    r.sliding_window_pattern = vec;
                     break;
                 }
             }
@@ -589,6 +715,7 @@ RawShardResult parse_single_shard(const std::wstring& path_w, bool parse_kv_meta
 
         GgmlTypeSpec spec{};
         std::uint64_t t_bytes = 0;
+        std::string qname;
         if (lookup_ggml_type(ggml_type, spec)) {
             const std::uint64_t blocks = (n_elems + spec.block_size - 1ULL) / spec.block_size;
             if (!checked_mul_u64(blocks, spec.type_size, t_bytes)) {
@@ -599,35 +726,41 @@ RawShardResult parse_single_shard(const std::wstring& path_w, bool parse_kv_meta
                 r.error = "Total tensor bytes 64-bit overflow";
                 return r;
             }
-            r.quant_bytes[spec.name] += t_bytes;
+            qname = spec.name;
+            r.quant_bytes[qname] += t_bytes;
         } else {
             r.has_unknown_type = true;
-            if (ggml_type == 36u) {
-                r.quant_bytes["I2_S"] += n_elems / 4ULL;
-            } else {
-                r.quant_bytes["TYPE_" + std::to_string(ggml_type)] += 1ULL;
-            }
+            qname = "TYPE_" + std::to_string(ggml_type);
+            r.quant_bytes[qname] += 1ULL;
         }
 
         std::uint32_t layer_idx = 0;
         if (parse_blk_index(tname, layer_idx)) {
             r.layer_bytes[layer_idx] += t_bytes;
+            if (n_dims >= 2u && !qname.empty()) {
+                r.blk_quant_bytes[qname] += t_bytes;
+            }
             if (tname.find("_exps") != std::string::npos) {
                 r.layer_expert_bytes[layer_idx] += t_bytes;
                 r.routed_expert_bytes += t_bytes;
             }
-            if (tname.find("attn_k") != std::string::npos ||
-                tname.find("attn_qkv") != std::string::npos ||
+            // Note: DO NOT put attn_qkv into attn_k_layers — Gated-DeltaNet recurrent layers
+            // store both attn_qkv and ssm_* tensors!
+            if (tname.find("attn_k.") != std::string::npos ||
                 tname.find("attn_kv_a_mqa") != std::string::npos) {
-                r.attn_kv_layers.insert(layer_idx);
+                r.attn_k_layers.insert(layer_idx);
             }
             if (tname.find("ssm_") != std::string::npos ||
                 tname.find("time_mix_") != std::string::npos ||
-                tname.find("attn_qgate") != std::string::npos) {
+                tname.find("mamba_") != std::string::npos ||
+                tname.find("shortconv_") != std::string::npos) {
                 r.recurrent_layers.insert(layer_idx);
             }
         } else {
             r.non_block_bytes += t_bytes;
+            if (is_multimodal_tensor(tname)) {
+                r.multimodal_tower_bytes += t_bytes;
+            }
         }
     }
 
@@ -651,6 +784,17 @@ std::uint64_t compute_scratch_bytes(const GgufModelMetadata& m) noexcept {
     return std::clamp(raw, 192ULL * kMiB, 512ULL * kMiB);
 }
 
+std::uint64_t compute_per_recurrent_layer_state_bytes(const GgufModelMetadata& m) noexcept {
+    if (m.ssm_inner_size > 0u && m.ssm_state_size > 0u) {
+        const std::uint64_t conv = std::max<std::uint64_t>(m.ssm_conv_kernel, 4u);
+        const std::uint64_t raw =
+            static_cast<std::uint64_t>(m.ssm_inner_size) *
+            (static_cast<std::uint64_t>(m.ssm_state_size) + conv) * 4ULL;
+        return std::clamp(raw, 256ULL * kKiB, 32ULL * kMiB);
+    }
+    return 4ULL * kMiB;
+}
+
 std::uint32_t compute_max_ngl_for_budget(const GgufModelMetadata& m,
                                          std::uint64_t kv_bytes,
                                          std::uint64_t rec_bytes,
@@ -661,7 +805,6 @@ std::uint32_t compute_max_ngl_for_budget(const GgufModelMetadata& m,
     if (full_total <= ceiling_bytes) {
         return m.block_count;
     }
-    // For partial offload, token_embd stays on CPU while output head & norms reserve ~half of non_block.
     const std::uint64_t fixed_gpu = kv_bytes + rec_bytes + scratch_bytes + (m.non_block_bytes / 2ULL);
     if (fixed_gpu >= ceiling_bytes) {
         return 0;
@@ -678,6 +821,9 @@ std::uint32_t compute_max_ngl_for_budget(const GgufModelMetadata& m,
             break;
         }
     }
+    if (fit_layers >= m.block_count && m.block_count > 0u) {
+        fit_layers = m.block_count - 1u;
+    }
     return fit_layers;
 }
 
@@ -686,6 +832,7 @@ std::uint32_t compute_max_safe_ctx(const GgufModelMetadata& m,
                                    std::uint32_t parallel_slots,
                                    std::uint64_t scratch_bytes,
                                    std::uint64_t ceiling_bytes) noexcept {
+    if (m.is_vision_mmproj) return 0u;
     const std::uint32_t upper_cap =
         (m.context_length_max > 0) ? std::min<std::uint32_t>(m.context_length_max, 262144u) : 131072u;
     auto fits = [&](std::uint32_t ctx) -> bool {
@@ -776,14 +923,12 @@ void scan_dir_recursive(const std::wstring& dir_w,
         const std::uint64_t fsize =
             (static_cast<std::uint64_t>(fd.nFileSizeHigh) << 32ULL) | fd.nFileSizeLow;
 
-        // Skip sibling split shards 00002..N; shard 00001 aggregates them automatically.
         if (is_gguf_ext) {
             const SplitShardInfo sp = detect_split_shard(full);
             if (sp.is_split && sp.index > 1u) {
                 continue;
             }
         } else {
-            // Accept extensionless Ollama blobs (>= 1 MiB) whose magic == "GGUF".
             const bool has_dot = (name.find(L'.') != std::wstring::npos);
             if (has_dot || fsize < kMiB || !has_gguf_magic_quick(full)) {
                 continue;
@@ -810,13 +955,13 @@ GgufModelMetadata parse_gguf_file(const std::wstring& path_w) {
 
     RawShardResult first = parse_single_shard(path_w, true);
     if (!first.ok) {
+        m.is_non_llm_artifact = first.is_non_llm_artifact;
         m.error = first.error;
         return m;
     }
 
     m.gguf_version = first.version;
     m.architecture = first.architecture.empty() ? "unknown" : first.architecture;
-    m.display_name = first.general_name.empty() ? m.file_name : first.general_name;
     m.block_count = first.block_count;
     m.embedding_length = first.embedding_length;
     m.head_count = first.head_count;
@@ -824,8 +969,16 @@ GgufModelMetadata parse_gguf_file(const std::wstring& path_w) {
     m.head_count_kv_per_layer = first.head_count_kv_per_layer;
     m.key_length = first.key_length;
     m.value_length = first.value_length;
+    m.key_length_swa = first.key_length_swa;
+    m.value_length_swa = first.value_length_swa;
     m.context_length_max = first.context_length_max;
     m.sliding_window = first.sliding_window;
+    m.shared_kv_layers = first.shared_kv_layers;
+    m.full_attention_interval = first.full_attention_interval;
+    m.sliding_window_pattern = first.sliding_window_pattern;
+    m.ssm_inner_size = first.ssm_inner_size;
+    m.ssm_state_size = first.ssm_state_size;
+    m.ssm_conv_kernel = first.ssm_conv_kernel;
     m.kv_lora_rank = first.kv_lora_rank;
     m.qk_rope_head_dim = first.qk_rope_head_dim;
     m.expert_count = first.expert_count;
@@ -842,7 +995,6 @@ GgufModelMetadata parse_gguf_file(const std::wstring& path_w) {
     std::uint64_t total_data_bytes = first.file_size > first.data_offset ? (first.file_size - first.data_offset) : 0ULL;
     bool any_unknown_type = first.has_unknown_type;
 
-    // Auto-aggregate sibling split shards if this is shard 1 of N.
     const SplitShardInfo sp = detect_split_shard(path_w);
     const std::uint32_t expected_shards =
         sp.is_split ? sp.count : (first.split_count_kv > 1u ? first.split_count_kv : 1u);
@@ -863,16 +1015,17 @@ GgufModelMetadata parse_gguf_file(const std::wstring& path_w) {
             any_unknown_type = any_unknown_type || sib.has_unknown_type;
             first.known_tensor_bytes += sib.known_tensor_bytes;
             first.non_block_bytes += sib.non_block_bytes;
+            first.multimodal_tower_bytes += sib.multimodal_tower_bytes;
             first.routed_expert_bytes += sib.routed_expert_bytes;
             for (const auto& [l, b] : sib.layer_bytes) first.layer_bytes[l] += b;
             for (const auto& [l, b] : sib.layer_expert_bytes) first.layer_expert_bytes[l] += b;
-            for (auto l : sib.attn_kv_layers) first.attn_kv_layers.insert(l);
+            for (auto l : sib.attn_k_layers) first.attn_k_layers.insert(l);
             for (auto l : sib.recurrent_layers) first.recurrent_layers.insert(l);
             for (const auto& [q, b] : sib.quant_bytes) first.quant_bytes[q] += b;
+            for (const auto& [q, b] : sib.blk_quant_bytes) first.blk_quant_bytes[q] += b;
         }
     }
 
-    // Infer block_count from tensor indices if absent in metadata.
     if (m.block_count == 0 && !first.layer_bytes.empty()) {
         m.block_count = first.layer_bytes.rbegin()->first + 1u;
     }
@@ -887,17 +1040,15 @@ GgufModelMetadata parse_gguf_file(const std::wstring& path_w) {
         if (l < m.block_count) m.layer_routed_expert_bytes[l] = b;
     }
     m.non_block_bytes = first.non_block_bytes;
+    m.multimodal_tower_bytes = first.multimodal_tower_bytes;
     m.total_routed_expert_bytes = first.routed_expert_bytes;
 
     if (any_unknown_type || first.known_tensor_bytes == 0) {
         m.used_file_size_fallback = true;
         m.total_weight_bytes = total_data_bytes > 0 ? total_data_bytes : total_file_bytes;
         if (m.block_count > 0) {
-            const std::uint64_t known_layer_sum = [&]() {
-                std::uint64_t s = 0;
-                for (auto v : m.layer_bytes) s += v;
-                return s;
-            }();
+            std::uint64_t known_layer_sum = 0;
+            for (auto v : m.layer_bytes) known_layer_sum += v;
             if (known_layer_sum == 0) {
                 const std::uint64_t non_blk = m.total_weight_bytes / 12ULL;
                 const std::uint64_t per_l = (m.total_weight_bytes - non_blk) / m.block_count;
@@ -909,34 +1060,68 @@ GgufModelMetadata parse_gguf_file(const std::wstring& path_w) {
         m.total_weight_bytes = first.known_tensor_bytes;
     }
 
-    // Dominant quant label (largest byte share).
-    std::uint64_t best_q_bytes = 0;
-    for (const auto& [q, b] : first.quant_bytes) {
-        if (b > best_q_bytes) {
-            best_q_bytes = b;
-            m.quant_label = q;
+    // Determine quant_label: prefer general.file_type, else dominant blk.* 2D+ weight tensor quant.
+    if (first.general_file_type.has_value()) {
+        if (const char* mapped = map_llama_file_type(*first.general_file_type)) {
+            m.quant_label = mapped;
+        }
+    }
+    if (m.quant_label.empty()) {
+        const auto& qmap = !first.blk_quant_bytes.empty() ? first.blk_quant_bytes : first.quant_bytes;
+        std::uint64_t best_q_bytes = 0;
+        for (const auto& [q, b] : qmap) {
+            if (b > best_q_bytes) {
+                best_q_bytes = b;
+                m.quant_label = q;
+            }
         }
     }
     if (m.quant_label.empty()) {
         m.quant_label = "UNKNOWN";
     }
 
-    // If extensionless Ollama blob (sha256-*), show clean general.name + quant.
-    if (m.file_name.rfind("sha256-", 0) == 0 && !first.general_name.empty()) {
-        m.display_name = first.general_name + " (" + m.quant_label + ")";
+    // Resolve clean display_name (handling Ollama sha256-* blobs without general.name).
+    std::string chosen_name;
+    if (!first.general_name.empty()) {
+        chosen_name = first.general_name;
+    } else if (!first.general_base_model_name.empty()) {
+        chosen_name = first.general_base_model_name;
+    } else if (!first.general_basename.empty()) {
+        chosen_name = first.general_basename;
+        if (!first.general_size_label.empty()) {
+            chosen_name += " " + first.general_size_label;
+        }
+    } else {
+        chosen_name = m.file_name;
+    }
+    if (m.file_name.rfind("sha256-", 0) == 0 && chosen_name != m.file_name) {
+        m.display_name = chosen_name + " (" + m.quant_label + ")";
+    } else {
+        m.display_name = chosen_name;
     }
 
-    // Classify attention vs recurrent layers (supports hybrid DeltaNet/SSM/qwen35 + MLA).
-    m.is_mla = (m.kv_lora_rank > 0);
+    // Detect vision mmproj projectors.
+    const std::string arch_lo = to_lower_ascii(m.architecture);
+    const std::string fn_lo = to_lower_ascii(m.file_name);
+    if (arch_lo == "clip" || arch_lo == "mllama_vision" || fn_lo.find("mmproj") != std::string::npos) {
+        m.is_vision_mmproj = true;
+    }
+
+    // Classify attention vs recurrent layers (Bug 1 fix: never let attn_qkv override ssm_*!).
+    m.is_mla = (m.kv_lora_rank > 0u);
     m.is_moe = (m.expert_count > 1u && m.expert_used_count > 0u);
+    m.is_recurrent_layer.assign(m.block_count, 0u);
 
     std::uint32_t attn_layers = 0;
     std::uint32_t rec_layers = 0;
     for (std::uint32_t l = 0; l < m.block_count; ++l) {
         const bool array_zero = (l < m.head_count_kv_per_layer.size() && m.head_count_kv_per_layer[l] == 0u);
         const bool has_rec_tensor = (first.recurrent_layers.count(l) > 0);
-        const bool has_kv_tensor = (first.attn_kv_layers.count(l) > 0);
-        if (array_zero || (has_rec_tensor && !has_kv_tensor)) {
+        const bool has_attn_k = (first.attn_k_layers.count(l) > 0);
+        const bool interval_recurrent =
+            (m.full_attention_interval > 1u && ((l + 1u) % m.full_attention_interval != 0u) && !has_attn_k);
+        if (has_rec_tensor || array_zero || interval_recurrent) {
+            m.is_recurrent_layer[l] = 1u;
             ++rec_layers;
         } else {
             ++attn_layers;
@@ -944,20 +1129,25 @@ GgufModelMetadata parse_gguf_file(const std::wstring& path_w) {
     }
     m.attention_layer_count = attn_layers;
     m.recurrent_layer_count = rec_layers;
-    m.is_hybrid_recurrent = (rec_layers > 0);
+    m.is_hybrid_recurrent = (rec_layers > 0u);
 
-    // Active bytes per token for MoE vs Dense.
+    // Active bytes per token for text decode: exclude multimodal vision/audio towers!
+    const std::uint64_t text_weight_bytes =
+        m.total_weight_bytes > m.multimodal_tower_bytes
+            ? (m.total_weight_bytes - m.multimodal_tower_bytes)
+            : m.total_weight_bytes;
+
     if (m.is_moe && m.total_routed_expert_bytes > 0) {
         const double frac = std::clamp(
             static_cast<double>(m.expert_used_count) / static_cast<double>(m.expert_count), 0.0, 1.0);
         const std::uint64_t shared_w =
-            m.total_weight_bytes > m.total_routed_expert_bytes
-                ? (m.total_weight_bytes - m.total_routed_expert_bytes)
+            text_weight_bytes > m.total_routed_expert_bytes
+                ? (text_weight_bytes - m.total_routed_expert_bytes)
                 : 0ULL;
         m.active_bytes_per_token =
             shared_w + static_cast<std::uint64_t>(static_cast<double>(m.total_routed_expert_bytes) * frac);
     } else {
-        m.active_bytes_per_token = m.total_weight_bytes;
+        m.active_bytes_per_token = text_weight_bytes;
     }
 
     m.ok = true;
@@ -969,45 +1159,71 @@ std::uint64_t compute_gguf_kv_bytes(const GgufModelMetadata& m,
                                     const std::string& kv_type,
                                     std::uint32_t parallel_slots,
                                     std::uint64_t* out_recurrent_bytes) noexcept {
-    const double elem_b = kv_bytes_per_elem(kv_type);
-    const std::uint64_t eff_tokens = static_cast<std::uint64_t>(ctx) * static_cast<std::uint64_t>(std::max(1u, parallel_slots));
+    if (m.is_vision_mmproj) {
+        if (out_recurrent_bytes) *out_recurrent_bytes = 0ULL;
+        return 0ULL;
+    }
+
+    const std::uint32_t par = std::max(1u, parallel_slots);
+    const std::uint64_t per_rec_layer = compute_per_recurrent_layer_state_bytes(m);
     const std::uint64_t rec_bytes =
-        static_cast<std::uint64_t>(m.recurrent_layer_count) * 4ULL * kMiB * static_cast<std::uint64_t>(std::max(1u, parallel_slots));
+        static_cast<std::uint64_t>(m.recurrent_layer_count) * per_rec_layer * static_cast<std::uint64_t>(par);
     if (out_recurrent_bytes) {
         *out_recurrent_bytes = rec_bytes;
     }
 
-    if (m.attention_layer_count == 0) {
+    if (m.attention_layer_count == 0u || m.block_count == 0u) {
         return 0ULL;
     }
 
-    if (m.is_mla) {
-        const double per_tok_per_layer =
-            static_cast<double>(m.kv_lora_rank + m.qk_rope_head_dim) * elem_b;
-        return static_cast<std::uint64_t>(
-            per_tok_per_layer * static_cast<double>(m.attention_layer_count) * static_cast<double>(eff_tokens));
-    }
+    const double elem_b = kv_bytes_per_elem(kv_type);
+    const std::uint32_t kv_alloc_limit =
+        (m.shared_kv_layers > 0u && m.shared_kv_layers < m.block_count)
+            ? (m.block_count - m.shared_kv_layers)
+            : m.block_count;
 
-    // Standard / Hybrid GQA: sum per-layer head_count_kv across attention layers.
-    double total_kv_per_tok = 0.0;
-    const double kv_dim_sum = static_cast<double>(m.key_length + m.value_length);
-    if (!m.head_count_kv_per_layer.empty()) {
-        for (std::uint32_t l = 0; l < m.block_count; ++l) {
-            const std::uint32_t hkv = (l < m.head_count_kv_per_layer.size())
-                                          ? m.head_count_kv_per_layer[l]
-                                          : m.head_count_kv_default;
-            if (hkv > 0u) {
-                total_kv_per_tok += static_cast<double>(hkv) * kv_dim_sum * elem_b;
+    const std::string arch_lo = to_lower_ascii(m.architecture);
+    double total_kv_bytes = 0.0;
+
+    for (std::uint32_t l = 0; l < kv_alloc_limit; ++l) {
+        if (l < m.is_recurrent_layer.size() && m.is_recurrent_layer[l] != 0u) {
+            continue;
+        }
+        const std::uint32_t hkv =
+            (l < m.head_count_kv_per_layer.size())
+                ? m.head_count_kv_per_layer[l]
+                : m.head_count_kv_default;
+        if (!m.is_mla && hkv == 0u) {
+            continue;
+        }
+
+        bool is_swa = false;
+        if (l < m.sliding_window_pattern.size()) {
+            is_swa = (m.sliding_window_pattern[l] != 0u);
+        } else if (m.sliding_window > 0u) {
+            if (arch_lo == "gemma3") {
+                is_swa = (((l + 1u) % 6u) != 0u);
+            } else if (arch_lo == "gemma2") {
+                is_swa = ((l % 2u) == 0u);
             }
         }
-    } else {
-        total_kv_per_tok =
-            static_cast<double>(m.attention_layer_count) *
-            static_cast<double>(m.head_count_kv_default) *
-            kv_dim_sum * elem_b;
+
+        const std::uint32_t layer_ctx =
+            (is_swa && m.sliding_window > 0u)
+                ? std::min<std::uint32_t>(ctx, m.sliding_window + 256u)
+                : ctx;
+        const double eff_tokens = static_cast<double>(layer_ctx) * static_cast<double>(par);
+
+        if (m.is_mla) {
+            total_kv_bytes += static_cast<double>(m.kv_lora_rank + m.qk_rope_head_dim) * elem_b * eff_tokens;
+        } else {
+            const std::uint32_t k_dim = (is_swa && m.key_length_swa > 0u) ? m.key_length_swa : m.key_length;
+            const std::uint32_t v_dim = (is_swa && m.value_length_swa > 0u) ? m.value_length_swa : m.value_length;
+            total_kv_bytes += static_cast<double>(hkv) * static_cast<double>(k_dim + v_dim) * elem_b * eff_tokens;
+        }
     }
 
-    return static_cast<std::uint64_t>(total_kv_per_tok * static_cast<double>(eff_tokens));
+    return static_cast<std::uint64_t>(total_kv_bytes);
 }
 
 GgufPlanReport plan_gguf_for_adapter(const GgufModelMetadata& model,
@@ -1023,6 +1239,20 @@ GgufPlanReport plan_gguf_for_adapter(const GgufModelMetadata& model,
 
     p.instant_safe_bytes = adapter.budget.safe_alloc_bytes;
     p.max_reclaimable_safe_bytes = adapter.budget.max_reclaimable_safe_bytes;
+
+    if (model.is_vision_mmproj) {
+        p.kv_cache_bytes = 0;
+        p.recurrent_state_bytes = 0;
+        p.compute_scratch_bytes = 0;
+        p.total_needed_bytes = model.total_weight_bytes;
+        p.fits_instant_safe = (p.total_needed_bytes <= p.instant_safe_bytes);
+        p.fits_if_reclaimed = (p.total_needed_bytes <= p.max_reclaimable_safe_bytes);
+        p.fit_status = "VISION_MMPROJ";
+        p.llama_server_cmd = "Pair with main VLM via: --mmproj \"" + model.file_name + "\"";
+        p.ollama_hint = "Vision projector (mmproj) — load alongside its matching VLM base model";
+        return p;
+    }
+
     p.compute_scratch_bytes = compute_scratch_bytes(model);
     p.kv_cache_bytes = compute_gguf_kv_bytes(model, target_ctx, target_kv, p.parallel_slots, &p.recurrent_state_bytes);
     p.total_needed_bytes = model.total_weight_bytes + p.kv_cache_bytes + p.recurrent_state_bytes + p.compute_scratch_bytes;
@@ -1063,15 +1293,23 @@ GgufPlanReport plan_gguf_for_adapter(const GgufModelMetadata& model,
         p.fit_status = "PARTIAL_NGL";
     }
 
-    // Throughput estimates using live measured GPU/PCIe/Host bandwidth.
+    // Bug 5 fix: use multi-threaded Host System RAM bandwidth for CPU execution (-ot exps=CPU / partial -ngl),
+    // and demand-paged PCIe bandwidth (< cpu_ram_eff) for WDDM spilled throughput!
     const double dram_eff = adapter.bandwidth.dram_read_gbps > 0.0 ? (adapter.bandwidth.dram_read_gbps * 0.88) : 0.0;
     const double pcie_gbps = adapter.bandwidth.pcie_htod_gbps > 0.0 ? adapter.bandwidth.pcie_htod_gbps : 12.0;
-    const double host_gbps = adapter.bandwidth.pageable_htod_gbps > 0.0 ? adapter.bandwidth.pageable_htod_gbps : 18.0;
+    const double cpu_ram_eff =
+        adapter.bandwidth.host_dram_read_gbps > 0.0 ? (adapter.bandwidth.host_dram_read_gbps * 0.78) : 22.0;
+    double spilled_eff =
+        std::min(pcie_gbps, adapter.bandwidth.pageable_htod_gbps > 0.0 ? adapter.bandwidth.pageable_htod_gbps * 1.5 : pcie_gbps) * 0.85;
+    if (spilled_eff >= cpu_ram_eff) {
+        spilled_eff = cpu_ram_eff * 0.5;
+    }
+
     const double active_gb = static_cast<double>(std::max<std::uint64_t>(model.active_bytes_per_token, 1ULL)) / 1e9;
 
     if (dram_eff > 0.0) {
         p.est_tok_s_gpu = dram_eff / active_gb;
-        p.est_tok_s_spilled = pcie_gbps / active_gb;
+        p.est_tok_s_spilled = spilled_eff / active_gb;
 
         if (p.fit_status == "FITS_100_GPU" || p.fit_status == "NEEDS_Q8_KV" || p.fit_status == "FITS_IF_RECLAIMED") {
             p.est_tok_s_recommended = p.est_tok_s_gpu;
@@ -1080,17 +1318,16 @@ GgufPlanReport plan_gguf_for_adapter(const GgufModelMetadata& model,
                 static_cast<double>(model.total_routed_expert_bytes) *
                 (static_cast<double>(model.expert_used_count) / static_cast<double>(std::max(1u, model.expert_count))) / 1e9;
             const double gpu_part_gb = std::max(0.0, active_gb - expert_active_gb);
-            const double t_tok = (gpu_part_gb / dram_eff) + (expert_active_gb / host_gbps);
+            const double t_tok = (gpu_part_gb / dram_eff) + (expert_active_gb / cpu_ram_eff);
             p.est_tok_s_recommended = t_tok > 0.0 ? (1.0 / t_tok) : 0.0;
         } else if (model.block_count > 0) {
             const double gpu_frac = static_cast<double>(p.recommended_ngl) / static_cast<double>(model.block_count);
             const double cpu_frac = 1.0 - gpu_frac;
-            const double t_tok = (active_gb * gpu_frac / dram_eff) + (active_gb * cpu_frac / host_gbps);
+            const double t_tok = (active_gb * gpu_frac / dram_eff) + (active_gb * cpu_frac / cpu_ram_eff);
             p.est_tok_s_recommended = t_tok > 0.0 ? (1.0 / t_tok) : 0.0;
         }
     }
 
-    // Build context matrix (4K, 8K, 16K, 32K) across FP16 vs Q8_0 KV.
     for (std::uint32_t c : {4096u, 8192u, 16384u, 32768u}) {
         GgufContextMatrixRow row;
         row.ctx = c;
@@ -1105,7 +1342,6 @@ GgufPlanReport plan_gguf_for_adapter(const GgufModelMetadata& model,
         p.ctx_matrix.push_back(row);
     }
 
-    // Build ready-to-copy CLI commands (basename only for OpSec hygiene).
     const std::string kv_flag =
         (p.fit_status == "NEEDS_Q8_KV") ? " -ctk q8_0 -ctv q8_0"
         : (target_kv != "f16" ? (" -ctk " + target_kv + " -ctv " + target_kv) : "");
@@ -1138,10 +1374,12 @@ std::vector<GgufPlanReport> plan_gguf_path(const std::wstring& path_w,
                                            const std::string& target_kv,
                                            std::uint32_t parallel_slots,
                                            bool& out_is_directory,
-                                           std::string& out_error) {
+                                           std::string& out_error,
+                                           std::uint32_t* out_skipped_artifacts) {
     std::vector<GgufPlanReport> plans;
     out_is_directory = false;
     out_error.clear();
+    if (out_skipped_artifacts) *out_skipped_artifacts = 0u;
 
     const DWORD attrs = GetFileAttributesW(path_w.c_str());
     if (attrs == INVALID_FILE_ATTRIBUTES) {
@@ -1154,17 +1392,26 @@ std::vector<GgufPlanReport> plan_gguf_path(const std::wstring& path_w,
         std::set<std::tuple<DWORD, DWORD, DWORD>> seen_ids;
         std::vector<std::wstring> files;
         scan_dir_recursive(path_w, 0, seen_ids, files);
+        std::uint32_t skipped = 0u;
         for (const auto& fpath : files) {
             GgufModelMetadata m = parse_gguf_file(fpath);
-            if (!m.ok) continue;
+            if (!m.ok) {
+                if (m.is_non_llm_artifact) ++skipped;
+                continue;
+            }
+            if (m.is_vision_mmproj) {
+                ++skipped;
+                continue;
+            }
             plans.push_back(plan_gguf_for_adapter(m, adapter, target_ctx, target_kv, parallel_slots));
         }
+        if (out_skipped_artifacts) *out_skipped_artifacts = skipped;
         std::sort(plans.begin(), plans.end(), [](const GgufPlanReport& a, const GgufPlanReport& b) {
             if (a.fits_instant_safe != b.fits_instant_safe) return a.fits_instant_safe;
             return a.model.total_weight_bytes > b.model.total_weight_bytes;
         });
         if (plans.empty()) {
-            out_error = "No valid GGUF models found in directory";
+            out_error = "No runnable GGUF LLM models found in directory";
         }
         return plans;
     }

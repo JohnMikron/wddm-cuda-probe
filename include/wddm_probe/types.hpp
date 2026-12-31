@@ -187,6 +187,9 @@ struct BandwidthReport {
     double pageable_htod_gbps = 0.0;
     bool pcie_bidir_ok = false;
     double pcie_bidir_gbps = 0.0;
+    bool host_dram_ok = false;
+    double host_dram_read_gbps = 0.0;
+    std::uint32_t host_dram_threads = 0;
 
     bool l2_ok = false;
     std::uint32_t l2_buffer_kib = 0;

@@ -529,7 +529,7 @@ int main(int argc, char** argv) {
             const std::wstring path_w = utf8_to_wide_path(opts.gguf_path);
             gguf_plan.plans = wddm_probe::plan_gguf_path(
                 path_w, *primary, opts.gguf_ctx, opts.gguf_kv, opts.gguf_parallel,
-                gguf_plan.is_directory, gguf_plan.error);
+                gguf_plan.is_directory, gguf_plan.error, &gguf_plan.skipped_artifacts);
         } else {
             gguf_plan.error = "No compatible GPU adapter available for GGUF planning";
         }

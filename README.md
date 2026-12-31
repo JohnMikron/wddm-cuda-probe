@@ -75,6 +75,7 @@ Adapter [DXGI #0]: NVIDIA GeForce RTX 3060  [WDDM 3.2 | High-Performance dGPU]
   GPU Memory Specs      : L2=2.25 MiB | Bus=192-bit | MemClk=7501 MHz | SMs=28 | DMA=1 | Peak=360.0 GB/s
   Pinned PCIe (32 MiB)  : HtoD=12.14 GB/s | DtoH=13.10 GB/s | Bidir=12.55 GB/s
   Pageable Host (16 MiB): HtoD=5.38 GB/s
+  Host System RAM (MT)  : 29.1 GB/s  (64 MiB, 12 threads)
   L2-Resident (.cg)     : 883.5 GB/s  (1.69 MiB, 3.77 ms)
   Cold-DRAM (.cs)       : 312.5 GB/s  (86.8% of 360.0 GB/s peak, 64 MiB, 15.25 ms)
 
